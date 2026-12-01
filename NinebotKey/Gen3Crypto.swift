@@ -147,6 +147,16 @@ enum Gen3Crypto {
         return (wire[3], wire[5], wire[6], payload)
     }
 
+    /// 解密后的帧（无 CS16 尾）：5A A5 LEN board 3E group index payload，长度 LEN+7。
+    static func decodeDecrypted(_ plain: [UInt8]) throws -> (board: UInt8, group: UInt8,
+                                                             index: UInt8, payload: [UInt8]) {
+        guard plain.count >= 7, plain[0] == 0x5A, plain[1] == 0xA5,
+              plain.count == Int(plain[2]) + 7, plain[4] == 0x3E else {
+            throw CryptoError.bad("解密帧格式异常")
+        }
+        return (plain[3], plain[5], plain[6], Array(plain[7..<plain.count]))
+    }
+
     /// TLV: type(1) length(1) value，后条完整覆盖同 tag 的前条。
     static func parseTLV(_ bytes: [UInt8]) -> [UInt8: [UInt8]] {
         var out: [UInt8: [UInt8]] = [:]

@@ -79,13 +79,14 @@ final class Gen3Session {
         }
         let tlv = Gen3Crypto.parseTLV(f.payload)
         guard let ks = tlv[0x0F], ks.count == 1,
-              let snBytes = tlv[0x14], let sn = String(bytes: snBytes, encoding: .utf8),
+              let snBytes = tlv[0x14],
+              let sn = String(data: Data(snBytes), encoding: .utf8),
               !sn.isEmpty else {
             return Result(ok: false, sn: "", pn: "", keyState: 0xFF,
                           detail: "6006 TLV 缺 key_state/SN", usedNext: selectedNext,
                           needsAuth: false)
         }
-        let pn = tlv[0x16].flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+        let pn = tlv[0x16].flatMap { String(data: Data($0), encoding: .utf8) } ?? ""
         let keyState = ks[0]
         let usedNext = selectedNext
         challengePending = false
@@ -135,7 +136,7 @@ final class Gen3Session {
                                              index: UInt8, payload: [UInt8]) {
         guard let c = cipher else { throw CryptoError.bad("会话未建立") }
         let plain = try c.decrypt(wire)
-        return try Gen3Crypto.decodePlain(plain)
+        return try Gen3Crypto.decodeDecrypted(plain)
     }
 
     var established: Bool { cipher != nil }
