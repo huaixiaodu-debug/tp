@@ -1,0 +1,48 @@
+name: Build NinebotKey unsigned IPA
+
+on:
+  push:
+    branches: [ ninebotkey ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 显示环境
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: 编译并打包
+        run: bash build_ipa.sh
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NinebotKey-unsigned-ipa
+          path: build/NinebotKey-unsigned.ipa
+          if-no-files-found: error
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete ninebotkey-ipa --yes --cleanup-tag 2>/dev/null || true
+          git push origin :refs/tags/ninebotkey-ipa 2>/dev/null || true
+          gh release create ninebotkey-ipa build/NinebotKey-unsigned.ipa \
+            --title "NinebotKey 未签名 IPA 自动构建" \
+            --notes "九号车蓝牙凭证取证 App（iOS 15+）。未签名 IPA，用 TrollStore / Sideloadly / AltStore / 爱思助手 自签安装。由 ninebotkey 分支 GitHub Actions 自动编译。"
+
+      - name: 失败时导出日志
+        if: failure()
+        run: |
+          echo "--- build dir ---"
+          ls -la build 2>/dev/null || true
