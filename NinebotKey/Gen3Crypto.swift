@@ -87,7 +87,7 @@ enum Gen3Crypto {
         let flags: UInt8 = 0x3E
         var b0: [UInt8] = [flags] + nonce8
         for shift in stride(from: 48, through: 0, by: -8) {
-            b0.append(UInt8(truncatingIfNeeded: UInt64(plain.count) >> UInt64(shift)))
+            b0.append(UInt8(truncatingIfNeeded: UInt64(plain.count) >> shift))
         }
         var mac = try aes(keyBytes, b0)
         for i in 0..<plain.count { mac[i] ^= plain[i] }
@@ -102,7 +102,7 @@ enum Gen3Crypto {
         while off < plain.count {
             a0 = [6] + nonce8
             for shift in stride(from: 48, through: 0, by: -8) {
-                a0.append(UInt8(truncatingIfNeeded: UInt64(off / 16 + 1) >> UInt64(shift)))
+                a0.append(UInt8(truncatingIfNeeded: UInt64(off / 16 + 1) >> shift))
             }
             let si = try aes(keyBytes, a0)
             let n = min(16, plain.count - off)

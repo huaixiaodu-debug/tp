@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Gen3 / V2_3 快连会话（已有合法 appEnc 的本地挑战路径）。
 /// 协议证据来自 OpenNinebot 对官方 6.10.11 librust_lib.so 的逐指令逆向，
