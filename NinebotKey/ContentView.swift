@@ -10,6 +10,13 @@ struct ContentView: View {
     @State private var rawHex = ""
     @State private var toast = ""
     @State private var showLog = false
+    @State private var showGen3 = false
+    @State private var gen3SN = ""
+    @State private var gen3Key1 = ""
+    @State private var gen3AppEnc = ""
+    @State private var gen3Next = ""
+    @State private var gen3Board = "04"
+    @State private var gen3Result = ""
 
     private var key1: String {
         let t = nameOverride.trimmingCharacters(in: .whitespaces)
@@ -26,6 +33,7 @@ struct ContentView: View {
                 actionSection
                 if let c = s.credential { resultSection(c) }
                 if s.connected { rawSection }
+                gen3Section
                 logSection
                 aboutSection
             }
@@ -232,6 +240,121 @@ struct ContentView: View {
             Button("清空接收缓冲") {
                 s.rawLast = ""
             }.font(.caption)
+        }
+    }
+
+    // MARK: - Gen3 / V3Auth 快连
+
+    private var gen3Section: some View {
+        Section(header: Text("⑥ Gen3 / V3Auth（需已有 appEnc）"),
+                footer: Text("appEnc 是你官方 App 已授权会话按 SN 下发的 32 位 hex，无法离线生成。这里只验证它对这台车是否有效，读出 SN/PN。首次授权（6001–6004）不支持。")) {
+            Button(showGen3 ? "收起 Gen3" : "展开 Gen3 快连") { showGen3.toggle() }
+            if showGen3 {
+                HStack {
+                    Text("SN").frame(width: 88, alignment: .leading)
+                    TextField("车架号 / SN", text: $gen3SN)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                        .font(.system(.footnote, design: .monospaced))
+                }
+                HStack {
+                    Text("board").frame(width: 88, alignment: .leading)
+                    TextField("04", text: $gen3Board)
+                        .keyboardType(.numberPad)
+                        .font(.system(.footnote, design: .monospaced))
+                }
+                HStack {
+                    Text("key1(16B)").frame(width: 88, alignment: .leading)
+                    TextField("32 hex，蓝牙名或设备配置", text: $gen3Key1)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                HStack {
+                    Text("appEnc").frame(width: 88, alignment: .leading)
+                    TextField("32 hex（已授权）", text: $gen3AppEnc)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                HStack {
+                    Text("next(可选)").frame(width: 88, alignment: .leading)
+                    TextField("32 hex", text: $gen3Next)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                Button {
+                    Task { await doGen3() }
+                } label: {
+                    Label("Gen3 快连验证（6005→6006）", systemImage: "key.horizontal")
+                }
+                .disabled(s.busy || !s.connected || gen3SN.isEmpty
+                          || Hex.data(gen3Key1)?.count != 16
+                          || Hex.data(gen3AppEnc)?.count != 16)
+                if !gen3Result.isEmpty {
+                    Text(gen3Result)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                Button("填入广播名作 key1") {
+                    gen3Key1 = Array(s.deviceName.utf8.suffix(16).map {
+                        String(format: "%02x", $0)
+                    }).joined()
+                }.font(.caption)
+            }
+        }
+    }
+
+    private func doGen3() async {
+        s.busy = true
+        defer { s.busy = false }
+        guard let key1 = Hex.data(gen3Key1), let board = UInt8(gen3Board, radix: 16) else {
+            toast = "board 必须是十六进制（如 04）"; return
+        }
+        var cfg = Gen3Session.Config(serial: gen3SN, key1Hex: Hex.of(key1),
+                                     appEncHex: gen3AppEnc, nextKeyHex: gen3Next)
+        cfg.board = board
+        guard let g3 = try? Gen3Session(config: cfg) else {
+            toast = "Gen3 参数不合法"; return
+        }
+        do {
+            s.gen3Reset(plain: true)
+            let wire = try g3.challenge()
+            try await s.gen3Send(wire)
+            let reply = try await s.gen3Recv(timeout: 12)
+            let r = try g3.accept(reply)
+            if r.ok {
+                s.gen3Reset(plain: false)
+                gen3Result = """
+                ✅ Gen3 握手成功
+                SN=\(r.sn)
+                PN=\(r.pn.isEmpty ? "—" : r.pn)
+                key_state=\(r.keyState)  used_next=\(r.usedNext ? "yes" : "no")
+                appEnc=\(gen3AppEnc)
+                \(r.detail)
+                """
+                toast = "Gen3 已连接，会话 cipher 就绪"
+            } else if r.needsAuth {
+                gen3Result = "❌ \(r.detail)（SN=\(r.sn) key_state=\(r.keyState)）\n首次授权需官方 App + 云端，本工具不支持。"
+                toast = "需要重新授权"
+            } else if r.keyState == 2 || r.keyState == 4 {
+                gen3Result = "⚠️ \(r.detail)　正在用 cur 重试…"
+                let wire2 = try g3.challenge()
+                try await s.gen3Send(wire2)
+                let reply2 = try await s.gen3Recv(timeout: 12)
+                let r2 = try g3.accept(reply2)
+                if r2.ok {
+                    s.gen3Reset(plain: false)
+                    gen3Result = "✅ cur 重试成功\nSN=\(r2.sn) PN=\(r2.pn)\nkey_state=\(r2.keyState)"
+                    toast = "Gen3 cur 密钥握手成功"
+                } else {
+                    gen3Result = "❌ cur 也失败：\(r2.detail)"
+                    toast = "Gen3 授权失效"
+                }
+            } else {
+                gen3Result = "❌ \(r.detail)"
+                toast = "Gen3 验证失败"
+            }
+        } catch {
+            gen3Result = "失败：\(error.localizedDescription)"
+            toast = "Gen3 失败：\(error.localizedDescription)"
         }
     }
 

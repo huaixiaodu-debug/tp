@@ -12,12 +12,22 @@ struct AdvInfo {
 
     var versionLabel: String { "v\(version)" }
     var isV3: Bool { version == 3 }
+    var checksumOK: Bool
+
+    /// 九号广播末字节校验：checksum = ~sum(payload_without_checksum) & 0xFF。
+    /// 官方解析器在 ver=3 判定前会验证，缺这步会把脏广播误判成 Gen3。
+    static func validChecksum(_ payload: [UInt8], checksum: UInt8) -> Bool {
+        guard !payload.isEmpty else { return false }
+        let sum = payload.reduce(UInt8(0)) { $0 &+ $1 }
+        return (~sum) == checksum
+    }
 
     static func parse(_ data: Data, rssi: Int) -> AdvInfo? {
         let raw = [UInt8](data)
         guard raw.count >= 4 else { return nil }
         let mfr = UInt16(raw[0]) << 8 | UInt16(raw[1])
         guard [0x4E42, 0x4E43, 0x1F0F].contains(mfr) else { return nil }
+        let csOK = validChecksum(Array(raw[2..<(raw.count - 1)]), checksum: raw[raw.count - 1])
         let payload = Array(raw[2..<(raw.count - 1)])
         var version: UInt8 = 0
         var model: UInt16?
@@ -58,13 +68,14 @@ struct AdvInfo {
             }
         }
         return AdvInfo(manufacturer: mfr, version: version, model: model, serial: serial,
-                       rssi: rssi, raw: Data(raw))
+                       rssi: rssi, raw: Data(raw), checksumOK: csOK)
     }
 
     var summary: String {
         var parts = [versionLabel]
         if let m = model { parts.append("model=\(m)") }
         if let s = serial { parts.append("advSN=\(s.count)B") }
+        if isV3 { parts.append(checksumOK ? "cs✓" : "cs✗") }
         parts.append("\(rssi)dBm")
         return parts.joined(separator: " · ")
     }

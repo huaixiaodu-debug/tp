@@ -42,6 +42,10 @@ final class NinebotSession: NSObject, ObservableObject {
     private var asm = Assembler()
     private let lock = NSLock()
     private var inboxStore: [Data] = []
+    // Gen3 握手帧是明文 2 字节校验和（LEN+9），与加密态（LEN+13）不同，独立通道。
+    private var gen3Asm = Assembler(trailer: 9)
+    private var gen3Inbox: [Data] = []
+    private var gen3PlainMode = false
     private var pendingScan = false
     private var crypto: V2Crypto
 
@@ -197,8 +201,54 @@ final class NinebotSession: NSObject, ObservableObject {
         connected = false
         inboxClear()
         asm.reset()
+        gen3Inbox.removeAll()
+        gen3Asm.reset()
+        gen3PlainMode = false
         status = "已断开"
         addLog("主动断开")
+    }
+
+    // MARK: - Gen3 原始帧通道（明文握手 / 加密会话）
+
+    /// 重置 Gen3 通道。plain=true 用 LEN+9 切帧（6005/6006），false 用 LEN+13（会话加密帧）。
+    func gen3Reset(plain: Bool) {
+        lock.lock()
+        gen3Inbox.removeAll()
+        gen3Asm = Assembler(trailer: plain ? 9 : 13)
+        gen3PlainMode = plain
+        lock.unlock()
+        asm.reset()
+        inboxClear()
+    }
+
+    func gen3Send(_ wire: [UInt8]) async throws {
+        guard let p = peripheral, let ch = writeChar else { throw CryptoError.bad("通道未就绪") }
+        let data = Data(wire)
+        let type: CBCharacteristicWriteType =
+            ch.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        var i = 0
+        while i < data.count {
+            let end = min(i + 20, data.count)
+            p.writeValue(data.subdata(in: i..<end), for: ch, type: type)
+            i = end
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        addLog("GEN3 TX \(wire.count)B \(Hex.of(Data(wire.prefix(12))))…")
+    }
+
+    func gen3Recv(timeout: TimeInterval = 12) async throws -> [UInt8] {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let got = gen3Inbox.isEmpty ? nil : gen3Inbox.removeFirst()
+            lock.unlock()
+            if let raw = got {
+                addLog("GEN3 RX \(raw.count)B \(Hex.of(Data(raw.prefix(12))))…")
+                return [UInt8](raw)
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        throw CryptoError.bad("Gen3 回包超时（\(Int(timeout))s）")
     }
 
     // MARK: - 收发
@@ -495,6 +545,13 @@ extension NinebotSession: CBPeripheralDelegate {
                 if rawBuf.count > 4096 { rawBuf.removeFirst(rawBuf.count - 4096) }
                 rawLast = Hex.of(Data(rawBuf))
                 addLog("RAW RX +\(data.count)B 累计\(rawBuf.count)B: \(Hex.of(data))")
+            }
+            if gen3PlainMode {
+                for raw in gen3Asm.feed(data) {
+                    lock.lock(); gen3Inbox.append(raw); lock.unlock()
+                    addLog("GEN3 NOTIFY \(raw.count)B \(Hex.of(Data(raw.prefix(8))))…")
+                }
+                return
             }
             for raw in asm.feed(data) {
                 inboxPush(raw)

@@ -36,6 +36,8 @@ xcrun --sdk iphoneos swiftc \
   "$SRC_DIR/AES128.swift" \
   "$SRC_DIR/Frame.swift" \
   "$SRC_DIR/V2Crypto.swift" \
+  "$SRC_DIR/Gen3Crypto.swift" \
+  "$SRC_DIR/Gen3Session.swift" \
   "$SRC_DIR/Models.swift" \
   "$SRC_DIR/Session.swift" \
   "$SRC_DIR/ContentView.swift" \
