@@ -22,7 +22,16 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: 编译并打包
-        run: bash build_ipa.sh
+        run: |
+          set +e
+          bash build_ipa.sh 2>&1 | tee /tmp/build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|warning:|cannot|unresolved|expected" /tmp/build.log | head -40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$rc"
+          fi
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
