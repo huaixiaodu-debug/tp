@@ -26,7 +26,7 @@ enum Gen3Crypto {
         return r
     }
 
-    private static func authenticatedTag(_ key: [UInt8], _ plain: [UInt8],
+    fileprivate static func authenticatedTag(_ key: [UInt8], _ plain: [UInt8],
                                          header: Int, counter: UInt32,
                                          _ auth: [UInt8]) throws -> [UInt8] {
         var initial = counterBlock(counter, auth, 0)
@@ -50,7 +50,7 @@ enum Gen3Crypto {
         return (0..<4).map { state[$0] ^ mask[$0] }
     }
 
-    private static func xorBody(_ key: [UInt8], _ input: [UInt8], header: Int,
+    fileprivate static func xorBody(_ key: [UInt8], _ input: [UInt8], header: Int,
                                 body: Int, counter: UInt32,
                                 _ auth: [UInt8]) throws -> [UInt8] {
         var out = input
