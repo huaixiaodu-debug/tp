@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>NinebotDash</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>MinimumOSVersion</key>
+	<string>16.0</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>蓝牙用于连接九号车辆认证唤醒仪表投屏、读取蚂蚁 ANT BMS 实时电池数据，以及扫描小哈锂电广播电量。连接严格只读，绝不修改车辆或电池设置。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>本地网络用于通过 UDP 5012/5013 向九号 5 寸仪表推送 H.264 画面。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>投屏期间后台持续骑行时，GPS 用于测量车速；未开启投屏时退入后台即自动暂停。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>GPS 用于在未连接车机蓝牙时测量车速、极速与骑行里程。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>50Hz 六轴惯导用于与 GPS 融合测速、计算加减速 G 值与压弯倾角。</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>bluetooth-central</string>
+		<string>audio</string>
+	</array>
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+		<integer>2</integer>
+	</array>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+</dict>
+</plist>
