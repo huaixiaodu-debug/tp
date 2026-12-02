@@ -107,7 +107,7 @@ struct SettingsView: View {
         if json.isEmpty { json = exporter.json() }
         guard json != "{}", !json.isEmpty else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("NinebotKey-credential.json")
-        try? json.write(to: url, atomically: true, encoding: .utf8)
+        try? json.write(to: url, atomically: true, encoding: String.Encoding.utf8)
         exportFile = ExportFile(url: url)
     }
 }
