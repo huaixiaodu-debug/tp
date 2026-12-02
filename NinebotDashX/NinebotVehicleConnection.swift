@@ -530,6 +530,12 @@ final class NinebotVehicleConnection: NSObject, ObservableObject {
                     authenticationAttempts = VehicleAuthenticationAttempts()
                     candidateKeys.removeAll()
                     logBLE("0x5D 认证成功！purpose=\(purpose == .pairing ? "pairing" : "projection")")
+                    // 取证导出：保存本次成功认证的完整凭证（仅本机 UserDefaults，设置页可导出）
+                    if let sn = serialNumber, let ap = authParameter {
+                        CredentialExporter().save(sn: sn, password: key, authParam: ap,
+                                                  btName: selection.name,
+                                                  version: selection.protocolVersion)
+                    }
                     if purpose == .pairing {
                         let alreadySelected = garage.selected?.id == selection.id
                         updateGarage { $0.save(selection) }

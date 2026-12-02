@@ -32,6 +32,27 @@ struct SettingsView: View {
                 Section("操作") {
                     Button("里程清零") { controller.resetTrip() }
                     Button("导出日志 (.txt)") { exportLogs() }
+                    Button("导出蓝牙凭证 (.json)") { exportCredential() }
+                }
+
+                Section("凭证状态") {
+                    if let keyOnly = keychainPasswordText() {
+                        Text("钥匙串密码（已配对）：\(keyOnly)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    if let rec = CredentialExporter().load() {
+                        Text("SN：\(rec.sn)").font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                        Text("密码：\(rec.pwd)").font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                        Text("authParam：\(rec.authParam)").font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                        Text("BT名：\(rec.btName) · v\(rec.advVersion) · \(rec.createdAt)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("没连上车时凭证不会更新。需先启动一次投屏或配对，认证成功后才有。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text("尚无凭证。先配对或启动投屏一次，认证成功后自动保存。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("诊断日志") {
@@ -67,6 +88,26 @@ struct SettingsView: View {
         let text = controller.logStore.exportText()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("NinebotDash-logs.txt")
         try? text.write(to: url, atomically: true, encoding: .utf8)
+        exportFile = ExportFile(url: url)
+    }
+
+    private func keychainPasswordText() -> String? {
+        let garage = UserDefaults.standard.data(forKey: "ninebot.vehicle.selection")
+            .flatMap { try? JSONDecoder().decode(NinebotVehicleSelection.self, from: $0) }
+        let store = NinebotVehicleKeyStore()
+        guard let vehicle = garage?.selected ?? garage?.vehicles.first,
+              let record = try? store.load(for: vehicle.id),
+              let key = record.confirmedKey else { return nil }
+        return [UInt8](key).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func exportCredential() {
+        let exporter = CredentialExporter()
+        var json = exporter.exportAllFromKeychain()
+        if json.isEmpty { json = exporter.json() }
+        guard json != "{}", !json.isEmpty else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("NinebotKey-credential.json")
+        try? json.write(to: url, atomically: true, encoding: .utf8)
         exportFile = ExportFile(url: url)
     }
 }
