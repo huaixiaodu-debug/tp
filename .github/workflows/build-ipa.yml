@@ -66,3 +66,17 @@ jobs:
           gh release create ninebotdashx-ipa NinebotDashX-2.0.0-unsigned.ipa \
             --title "NinebotDashX 未签名 IPA" \
             --notes "九号5寸仪表投屏：ANT BMS 电池数据 + 免九号出行 BLE 直连投屏。未签名，用 TrollStore / Sideloadly / AltStore 自签安装（iOS 16+）。"
+
+      - name: Mirror IPA to raw branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin ipa || true
+          git checkout --orphan ipa-mirror 2>/dev/null || git checkout -B ipa-mirror FETCH_HEAD 2>/dev/null || true
+          git rm -rf . >/dev/null 2>&1 || true
+          cp NinebotDashX-2.0.0-unsigned.ipa .
+          git add -f NinebotDashX-2.0.0-unsigned.ipa
+          git commit -m "mirror NinebotDashX IPA" || true
+          git push --force origin HEAD:ipa
