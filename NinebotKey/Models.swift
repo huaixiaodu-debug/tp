@@ -88,6 +88,8 @@ struct Discovered: Identifiable {
     var name: String
     var adv: AdvInfo?
     var rssi: Int
+    var mfrHex: String = ""        // 原始厂商数据 hex（诊断用，含厂商 ID 字节）
+    var localName: String = ""     // 广播里的 0x09 Local Name（诊断用）
 
     init(peripheral: CBPeripheral, name: String, adv: AdvInfo?, rssi: Int) {
         self.id = peripheral.identifier

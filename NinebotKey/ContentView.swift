@@ -17,6 +17,8 @@ struct ContentView: View {
     @State private var gen3Next = ""
     @State private var gen3Board = "04"
     @State private var gen3Result = ""
+    @State private var scanFilter = ""
+    @State private var showRawMfr = true
 
     private var key1: String {
         let t = nameOverride.trimmingCharacters(in: .whitespaces)
@@ -68,17 +70,44 @@ struct ContentView: View {
 
     private var scanSection: some View {
         Section(header: Text("① 找车"),
-                footer: Text("把车通电，点右上角「扫描」。列表里 ver=3 表示广播版本 v3（九号新车常见），ver=2 是老的 Enc2 车。")) {
+                footer: Text("列表含全部 BLE 设备。🎯 = 名字匹配 LDBJ 的目标车。mfr 是原始厂商数据，复制出来可判断广播格式。")) {
             Text(s.status).font(.footnote).foregroundColor(.secondary)
-            ForEach(s.devices) { d in
+            HStack {
+                TextField("筛选名字/车架号，如 LDBJ2641", text: $scanFilter)
+                    .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    .font(.system(.footnote, design: .monospaced))
+                Button(showRawMfr ? "隐藏mfr" : "显示mfr") { showRawMfr.toggle() }
+                    .font(.caption)
+            }
+            ForEach(s.devices.filter { d in
+                scanFilter.isEmpty || d.name.localizedCaseInsensitiveContains(scanFilter)
+                    || d.mfrHex.localizedCaseInsensitiveContains(scanFilter)
+            }) { d in
                 Button {
                     Task { await connect(d) }
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(d.name).font(.body)
-                            Text(d.adv?.summary ?? "无九号厂商数据 · \(d.rssi)dBm")
+                            HStack(spacing: 4) {
+                                if d.name.localizedCaseInsensitiveContains("LDBJ") {
+                                    Text("🎯").font(.caption)
+                                }
+                                Text(d.name).font(.body)
+                            }
+                            Text(d.adv?.summary ?? "非九号广播 · \(d.rssi)dBm")
                                 .font(.caption2).foregroundColor(.secondary)
+                            if showRawMfr {
+                                Text("mfr=\(d.mfrHex.isEmpty ? "—" : d.mfrHex)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(d.name.localizedCaseInsensitiveContains("LDBJ")
+                                                     ? .orange : .secondary)
+                                    .textSelection(.enabled)
+                                if !d.localName.isEmpty {
+                                    Text("local=\(d.localName)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
                         }
                         Spacer()
                         if s.connected, s.deviceName == d.name {

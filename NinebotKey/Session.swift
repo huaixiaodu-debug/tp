@@ -436,18 +436,32 @@ extension NinebotSession: CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let mfr = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
         let adv = mfr.flatMap { AdvInfo.parse($0, rssi: RSSI.intValue) }
-        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
-            ?? peripheral.name ?? adv.flatMap { $0.model != nil ? "Ninebot" : nil } ?? "未命名"
+        let localName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? ""
+        let name = localName.isEmpty
+            ? (peripheral.name ?? adv.flatMap { $0.model != nil ? "Ninebot" : nil } ?? "未命名")
+            : localName
         let r = RSSI.intValue
+        let mfrHex = mfr.map { Hex.of($0) } ?? ""
+        // 目标车线索：车架名含 LDBJ（含用户给的 4LDBJ2641J0683）时，无论能否解析都记录原始广播
+        let isTarget = name.localizedCaseInsensitiveContains("LDBJ")
+            || localName.localizedCaseInsensitiveContains("LDBJ")
         if let idx = devices.firstIndex(where: { $0.id == peripheral.identifier }) {
             devices[idx].rssi = r
             devices[idx].adv = adv ?? devices[idx].adv
             devices[idx].name = name
+            devices[idx].mfrHex = mfrHex
+            devices[idx].localName = localName
         } else {
-            devices.append(Discovered(peripheral: peripheral, name: name, adv: adv, rssi: r))
+            var d = Discovered(peripheral: peripheral, name: name, adv: adv, rssi: r)
+            d.mfrHex = mfrHex
+            d.localName = localName
+            devices.append(d)
             if fastCheck(adv) {
                 addLog("发现九号车 \(name) \(adv?.summary ?? "")")
             }
+        }
+        if isTarget {
+            addLog("🎯 目标车线索 name=\"\(name)\" local=\"\(localName)\" mfr=\(mfrHex.isEmpty ? "(无厂商数据)" : mfrHex) rssi=\(r)")
         }
     }
 
