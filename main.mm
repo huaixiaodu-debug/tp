@@ -122,7 +122,8 @@ int main(int argc, char *argv[]) {
     syslog(LOG_NOTICE, "daemon started (include-ambiguous=%d)", gIncludeAmbiguous ? 1 : 0);
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    CFRunLoopTimerRef timer = CFRunLoopTimerCreate(NULL, now + 1.0, 2.0, 0, 0, &tick, NULL);
+    CFRunLoopTimerContext ctx = {0, NULL, NULL, NULL, NULL};
+    CFRunLoopTimerRef timer = CFRunLoopTimerCreate(NULL, now + 1.0, 2.0, 0, 0, &tick, &ctx);
     CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopDefaultMode);
     CFRunLoopRun();
 

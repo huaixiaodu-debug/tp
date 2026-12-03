@@ -124,3 +124,22 @@ jobs:
               --title "Ninebot AutoCast 1.0.0 (roothide)" \
               --notes "Auto-launch NinebotDash on dashboard Wi-Fi. Requires Sileo (no tweak injection needed)."
           fi
+
+      - name: Mirror deb to artifact branch (raw-download friendly)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          cp release-assets/ninebot-autocast-roothide.deb "$RUNNER_TEMP/autocast.deb"
+          cp release-assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan autocast-artifact
+          git rm -rf . >/dev/null 2>&1 || true
+          cp "$RUNNER_TEMP/autocast.deb" ninebot-autocast-roothide.deb
+          cp "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          git add -f ninebot-autocast-roothide.deb SHA256SUMS
+          git commit -q -m "Ninebot AutoCast deb artifact"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          git push --force origin autocast-artifact
