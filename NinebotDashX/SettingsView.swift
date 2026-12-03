@@ -133,7 +133,7 @@ struct SettingsView: View {
         }
     }
 
-    private func statusText(reading r: HellobikeCloudReading, ticketExpiry: Date?) -> Text {
+    private func statusText(reading r: HellobikeCloudReading, ticketExpiry: Date?) -> some View {
         let df = DateFormatter()
         df.dateFormat = "MM-dd HH:mm:ss"
         var lines = ["当前 \(r.percent)% · 拉取 \(df.string(from: r.observedAt))"]
