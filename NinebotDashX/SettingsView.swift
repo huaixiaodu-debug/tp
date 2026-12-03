@@ -124,23 +124,27 @@ struct SettingsView: View {
             if let e = hb.lastError {
                 Text("错误：\(e)").font(.caption2).foregroundStyle(.red)
             } else if let r = hb.latest {
-                let df = DateFormatter()
-                df.dateFormat = "MM-dd HH:mm:ss"
-                var lines = ["当前 \(r.percent)% · 拉取 \(df.string(from: r.observedAt))"]
-                if let rep = r.reportTime { lines.append("电池上报 \(df.string(from: rep))") }
-                if let exp = hb.ticketExpiry {
-                    let days = Calendar.current.dateComponents([.day], from: Date(), to: exp).day ?? 0
-                    lines.append("ticket \(days > 0 ? "\(days) 天后过期" : "已过期")（\(df.string(from: exp))）")
-                }
-                Text(lines.joined(separator: "\n"))
-                    .font(.system(.caption2, design: .monospaced))
-                    .textSelection(.enabled)
+                statusText(reading: r, ticketExpiry: hb.ticketExpiry)
             } else if hb.polling {
                 Text("轮询中，等待首次数据…").font(.caption2).foregroundStyle(.secondary)
             } else {
                 Text("未启用").font(.caption2).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func statusText(reading r: HellobikeCloudReading, ticketExpiry: Date?) -> Text {
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm:ss"
+        var lines = ["当前 \(r.percent)% · 拉取 \(df.string(from: r.observedAt))"]
+        if let rep = r.reportTime { lines.append("电池上报 \(df.string(from: rep))") }
+        if let exp = ticketExpiry {
+            let days = Calendar.current.dateComponents([.day], from: Date(), to: exp).day ?? 0
+            lines.append("ticket \(days > 0 ? "\(days) 天后过期" : "已过期")（\(df.string(from: exp))）")
+        }
+        return Text(lines.joined(separator: "\n"))
+            .font(.system(.caption2, design: .monospaced))
+            .textSelection(.enabled)
     }
 
     private func exportLogs() {
