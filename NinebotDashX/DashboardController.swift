@@ -44,6 +44,22 @@ final class DashboardController: ObservableObject {
     }
     @Published var latestXiaoha: XiaohaBatteryReading?
 
+    // 哈啰换电云端电量（锁屏同步通道）
+    let hellobike = HellobikeCloudClient()
+    @Published var hellobikeEnabled = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeEnabled, forKey: "hellobikeEnabled")
+            if hellobikeEnabled { hellobike.start() } else { hellobike.stop() }
+        }
+    }
+    @Published var hellobikeKeepalive = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeKeepalive, forKey: "hellobikeKeepalive")
+            if hellobikeKeepalive, hellobikeEnabled { hellobike.keepalive.start() }
+            else { hellobike.keepalive.stop() }
+        }
+    }
+
     let logStore = DiagnosticLogStore()
 
     private let fusion = SpeedFusionEngine()
@@ -64,6 +80,8 @@ final class DashboardController: ObservableObject {
         dashboardIP = UserDefaults.standard.string(forKey: "dashboard.ip") ?? "192.168.1.1"
         antBMSEnabled = UserDefaults.standard.bool(forKey: "antBMSEnabled")
         xiaohaEnabled = UserDefaults.standard.bool(forKey: "xiaohaEnabled")
+        hellobikeEnabled = UserDefaults.standard.bool(forKey: "hellobikeEnabled")
+        hellobikeKeepalive = UserDefaults.standard.bool(forKey: "hellobikeKeepalive")
         bmsCardConfiguration = ANTBMSCardConfiguration(
             savedFields: UserDefaults.standard.stringArray(forKey: "antBMSCardFields"),
             sizeRawValue: UserDefaults.standard.object(forKey: "antBMSCardSize") as? Int,
@@ -95,6 +113,7 @@ final class DashboardController: ObservableObject {
             Task { @MainActor in self?.latestXiaoha = reading }
         }
         xiaoha.onLog = { [weak self] in self?.logStore.log("小哈：" + $0) }
+        hellobike.onLog = { [weak self] in self?.logStore.log("哈啰云：" + $0) }
     }
 
     // MARK: lifecycle
@@ -104,6 +123,8 @@ final class DashboardController: ObservableObject {
         fusion.setBackgroundLocationEnabled(false)
         if antBMSEnabled { bmsClient.start() }
         if xiaohaEnabled { xiaoha.start() }
+        if hellobikeEnabled { hellobike.start() }
+        if hellobikeKeepalive, hellobikeEnabled { hellobike.keepalive.start() }
         let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -206,6 +227,11 @@ final class DashboardController: ObservableObject {
             s.batteryPercent = x.percent
             s.batterySource = .xiaoha
             // power falls back to ANT-less estimate: unknown
+        } else if hellobikeEnabled, let h = hellobike.latest,
+                  Date().timeIntervalSince(h.observedAt) < HellobikeCloudClient.freshnessSec {
+            s.batteryPercent = h.percent
+            s.batterySource = .hellobikeCloud
+            s.hellobikeReportTime = h.reportTime
         } else {
             s.batteryPercent = nil
             s.batterySource = .none

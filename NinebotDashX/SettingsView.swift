@@ -4,6 +4,11 @@ struct SettingsView: View {
     @EnvironmentObject var controller: DashboardController
     @Environment(\.dismiss) private var dismiss
     @State private var exportFile: ExportFile?
+    @State private var hbToken = UserDefaults.standard.string(forKey: "hb.token") ?? ""
+    @State private var hbTicket = UserDefaults.standard.string(forKey: "hb.ticket") ?? ""
+    @State private var hbBatteryNo = UserDefaults.standard.string(forKey: "hb.batteryNo") ?? ""
+    @State private var hbCityCode = UserDefaults.standard.string(forKey: "hb.cityCode") ?? "010"
+    @State private var hbAdCode = UserDefaults.standard.string(forKey: "hb.adCode") ?? "110113"
 
     var body: some View {
         NavigationStack {
@@ -26,6 +31,35 @@ struct SettingsView: View {
                     Text("测速")
                 } footer: {
                     Text("本版本实车车速以 GPS+IMU 融合为主；ANT BMS 提供功率、电量、电压与温度。")
+                        .font(.caption)
+                }
+
+                Section {
+                    Toggle("启用哈啰云电量轮询", isOn: $controller.hellobikeEnabled)
+                    Toggle("锁屏保活（静音音频）", isOn: $controller.hellobikeKeepalive)
+                    TextField("token（哈啰 App 抓包）", text: $hbToken)
+                        .font(.system(.caption, design: .monospaced)).autocorrectionDisabled()
+                    TextField("ticket（哈啰 App 抓包）", text: $hbTicket)
+                        .font(.system(.caption, design: .monospaced)).autocorrectionDisabled()
+                    TextField("电池号 batteryNo", text: $hbBatteryNo)
+                        .font(.system(.caption, design: .monospaced)).autocorrectionDisabled()
+                    HStack {
+                        TextField("cityCode", text: $hbCityCode)
+                            .font(.system(.caption, design: .monospaced))
+                        TextField("adCode", text: $hbAdCode)
+                            .font(.system(.caption, design: .monospaced))
+                    }
+                    Button("保存凭据并立即刷新") {
+                        controller.hellobike.saveCredentials(token: hbToken, ticket: hbTicket,
+                                                             batteryNo: hbBatteryNo,
+                                                             cityCode: hbCityCode, adCode: hbAdCode)
+                        if controller.hellobikeEnabled { controller.hellobike.poll() }
+                    }
+                    hellobikeStatus
+                } header: {
+                    Text("哈啰云电量（锁屏同步）")
+                } footer: {
+                    Text("云端拉取不走蓝牙，锁屏后 20 秒一次轮询（需开锁屏保活）。电量链路：ANT BMS > 小哈蓝牙广播 > 哈啰云。凭据失效(code 103)时重新抓包哈啰 App 更新 token/ticket。")
                         .font(.caption)
                 }
 
@@ -80,6 +114,31 @@ struct SettingsView: View {
             }
             .sheet(item: $exportFile) { file in
                 ActivityShareSheet(items: [file.url])
+            }
+        }
+    }
+
+    private var hellobikeStatus: some View {
+        Group {
+            let hb = controller.hellobike
+            if let e = hb.lastError {
+                Text("错误：\(e)").font(.caption2).foregroundStyle(.red)
+            } else if let r = hb.latest {
+                let df = DateFormatter()
+                df.dateFormat = "MM-dd HH:mm:ss"
+                var lines = ["当前 \(r.percent)% · 拉取 \(df.string(from: r.observedAt))"]
+                if let rep = r.reportTime { lines.append("电池上报 \(df.string(from: rep))") }
+                if let exp = hb.ticketExpiry {
+                    let days = Calendar.current.dateComponents([.day], from: Date(), to: exp).day ?? 0
+                    lines.append("ticket \(days > 0 ? "\(days) 天后过期" : "已过期")（\(df.string(from: exp))）")
+                }
+                Text(lines.joined(separator: "\n"))
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+            } else if hb.polling {
+                Text("轮询中，等待首次数据…").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("未启用").font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

@@ -30,6 +30,7 @@
 		A100000000000000000015 /* VehicleNavigationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000015; };
 		A100000000000000000016 /* VehicleAuthenticationAttempts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000016; };
 		A100000000000000000022 /* CredentialExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000022; };
+		A100000000000000000023 /* HellobikeCloudClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000023; };
 		A100000000000000000017 /* Advertisement.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000017; };
 		A100000000000000000018 /* DiscoveryEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000018; };
 		A100000000000000000019 /* ANTBMSClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000019; };
@@ -66,6 +67,7 @@
 		B100000000000000000015 /* VehicleNavigationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleNavigationPolicy.swift; sourceTree = "<group>"; };
 		B100000000000000000016 /* VehicleAuthenticationAttempts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleAuthenticationAttempts.swift; sourceTree = "<group>"; };
 		B100000000000000000022 /* CredentialExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialExporter.swift; sourceTree = "<group>"; };
+		B100000000000000000023 /* HellobikeCloudClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HellobikeCloudClient.swift; sourceTree = "<group>"; };
 		B100000000000000000017 /* Advertisement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Advertisement.swift; sourceTree = "<group>"; };
 		B100000000000000000018 /* DiscoveryEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryEvidence.swift; sourceTree = "<group>"; };
 		B100000000000000000019 /* ANTBMSClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ANTBMSClient.swift; sourceTree = "<group>"; };
@@ -125,6 +127,7 @@
 				B100000000000000000015 /* VehicleNavigationPolicy.swift */,
 				B100000000000000000016 /* VehicleAuthenticationAttempts.swift */,
 				B100000000000000000022 /* CredentialExporter.swift */,
+				B100000000000000000023 /* HellobikeCloudClient.swift */,
 				B100000000000000000017 /* Advertisement.swift */,
 				B100000000000000000018 /* DiscoveryEvidence.swift */,
 				B100000000000000000019 /* ANTBMSClient.swift */,
@@ -241,6 +244,7 @@
 				A100000000000000000015 /* VehicleNavigationPolicy.swift in Sources */,
 				A100000000000000000016 /* VehicleAuthenticationAttempts.swift in Sources */,
 				A100000000000000000022 /* CredentialExporter.swift in Sources */,
+				A100000000000000000023 /* HellobikeCloudClient.swift in Sources */,
 				A100000000000000000017 /* Advertisement.swift in Sources */,
 				A100000000000000000018 /* DiscoveryEvidence.swift in Sources */,
 				A100000000000000000019 /* ANTBMSClient.swift in Sources */,

@@ -30,10 +30,11 @@ struct TelemetrySnapshot {
     var antBMSConnected: Bool = false
     var dashboardConnected: Bool = false
     var isSimulated: Bool = false
+    var hellobikeReportTime: Date? = nil
     var timestamp: Date = Date()
 
     enum BatterySource: String {
-        case none, antBMS, xiaoha, vehicleBLE, voltageEstimate
+        case none, antBMS, xiaoha, vehicleBLE, voltageEstimate, hellobikeCloud
     }
 }
 

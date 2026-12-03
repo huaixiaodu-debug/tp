@@ -48,6 +48,14 @@ enum ThemeCommon {
             if let d = s.batteryCellDeltaV { parts.append(String(format: "Δ%.0fmV", d * 1000)) }
             sub = parts.joined(separator: " ")
         case .xiaoha: sub = "小哈"
+        case .hellobikeCloud:
+            var parts: [String] = ["哈啰云"]
+            if let r = s.hellobikeReportTime {
+                let df = DateFormatter()
+                df.dateFormat = "HH:mm"
+                parts.append("上报 " + df.string(from: r))
+            }
+            sub = parts.joined(separator: " ")
         case .vehicleBLE:
             if let r = s.vehicleRangeKm { sub = String(format: "续航 %.0fkm", r) }
         case .voltageEstimate: sub = "估算"
