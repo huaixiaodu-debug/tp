@@ -94,6 +94,7 @@ final class DashboardController: ObservableObject {
         xiaoha.onReading = { [weak self] reading in
             Task { @MainActor in self?.latestXiaoha = reading }
         }
+        xiaoha.onLog = { [weak self] in self?.logStore.log("小哈：" + $0) }
     }
 
     // MARK: lifecycle
