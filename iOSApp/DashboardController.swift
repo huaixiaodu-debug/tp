@@ -902,6 +902,22 @@ final class DashboardController: ObservableObject {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "nd_keep_alive") }
     }
 
+    /// 哈啰换电云端电量（锁屏同步）：云端读数包装成 XiaohaBatteryReading 注入电量链
+    @Published var hellobikeCloudEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeCloudEnabled, forKey: "nd_hellobike_cloud")
+            applyHellobikeCloudState()
+        }
+    }
+    /// 云端电量锁屏保活（静音音频，独立于投屏）
+    @Published var hellobikeKeepAliveEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeKeepAliveEnabled, forKey: "nd_hellobike_keepalive")
+            applyHellobikeCloudState()
+        }
+    }
+    var hellobikeCloudClient: HellobikeCloudClient { hellobikeCloud }
+
     @Published var antiPreemptKeepalive: Bool = false {
         didSet {
             UserDefaults.standard.set(antiPreemptKeepalive, forKey: "nd_anti_preempt")
@@ -1100,6 +1116,9 @@ final class DashboardController: ObservableObject {
     private let previewServer = HTTPPreviewServer()
     private let sensorProvider = LocationMotionProvider()
     private let keepAlive = BackgroundKeepAlive()
+    /// 云端电量轮询用的独立保活（与投屏保活分开，锁屏也能常驻）
+    private let cloudKeepAlive = BackgroundKeepAlive()
+    private let hellobikeCloud = HellobikeCloudClient()
     private let logStore = DiagnosticLogStore(maxEntries: 1500)
     private let credentialStore = KeychainCredentialStore()
     private let bleTransport = CoreBluetoothTransport()
@@ -1120,6 +1139,12 @@ final class DashboardController: ObservableObject {
     private var lastIdle5013ProbeUptime: TimeInterval = 0
     private var lastIdle5013Reachable: Bool?
     private var idle5013Counter: UInt32 = 9000
+    /// 本次投屏启动时刻（systemUptime），用于识别"投屏开始后车机秒退"= 车机重启未就绪。
+    private var dashboardCastStartedAtUptime: TimeInterval = 0
+    /// 本次投屏是否由 Wi-Fi 自动联动触发（手动点开的投屏不做秒退自动重试，尊重用户操作）。
+    private var lastCastStartedByAutoTrigger: Bool = false
+    /// 车机启动秒退后是否已在本 Wi-Fi 会话内重试过一次（防抖，只重试一次）。
+    private var bootSelfExitRetriedForWiFiKey: String?
     private var wasStreamHeartbeatConnected: Bool = false
     private var disableDemoOnceBLEConnects: Bool = false
     private var disableDemoOnceControllerConnects: Bool = false
@@ -1201,6 +1226,12 @@ final class DashboardController: ObservableObject {
         }
         if d.object(forKey: "nd_keep_alive") != nil {
             keepAliveEnabled = d.bool(forKey: "nd_keep_alive")
+        }
+        if d.object(forKey: "nd_hellobike_cloud") != nil {
+            hellobikeCloudEnabled = d.bool(forKey: "nd_hellobike_cloud")
+        }
+        if d.object(forKey: "nd_hellobike_keepalive") != nil {
+            hellobikeKeepAliveEnabled = d.bool(forKey: "nd_hellobike_keepalive")
         }
         if d.object(forKey: "nd_anti_preempt") != nil {
             antiPreemptKeepalive = d.bool(forKey: "nd_anti_preempt")
@@ -1296,6 +1327,7 @@ final class DashboardController: ObservableObject {
         syncTFTNaviThemeToBLEClient(forceSend: false)
         bleClient.setNitroPollingEnabled(nitroEnabled && nitroMode != .algorithmOnly)
         applyXiaohaScannerConfig()
+        applyHellobikeCloudState()
         bleTransport.setAppBackgroundState(inBackground: inBackground, pauseXiaoha: inBackground)
         startDashboardWiFiMonitor()
         logEnvironmentSnapshot(reason: "应用启动")
@@ -1433,6 +1465,8 @@ final class DashboardController: ObservableObject {
         pipeline.update(streaming: true, targetIP: cleanedIP)
         pipeline.setPaused(false)
         isStreamingToNinebot = true
+        dashboardCastStartedAtUptime = ProcessInfo.processInfo.systemUptime
+        lastCastStartedByAutoTrigger = (autoTriggeredForWiFiKey != nil && autoTriggeredForWiFiKey == detectedDashboardWiFi?.sessionKey)
         sensorProvider.setBackgroundLocationEnabled(true)
         bleTransport.setAppBackgroundState(
             inBackground: UIApplication.shared.applicationState == .background,
@@ -2152,6 +2186,32 @@ final class DashboardController: ObservableObject {
         )
     }
 
+    /// 哈啰云电量的轮询 + 独立保活启停（与投屏保活解耦，锁屏也能持续同步）
+    private func applyHellobikeCloudState() {
+        if hellobikeCloudEnabled {
+            // resolver 只在 xiaohaEnabled 时消费 xiaohaReading —— 云端读数走同一通道，需同步开启
+            if !batterySettings.xiaohaEnabled {
+                var next = batterySettings
+                next.xiaohaEnabled = true
+                updateBatterySettings(next)
+            }
+            hellobikeCloud.startPolling()
+            if hellobikeKeepAliveEnabled {
+                cloudKeepAlive.start()
+                appendLog("哈啰云锁屏保活：\(cloudKeepAlive.isRunning ? "已开启" : "开启失败")", category: "BAT")
+            } else {
+                cloudKeepAlive.stop()
+            }
+        } else {
+            hellobikeCloud.stopPolling()
+            cloudKeepAlive.stop()
+            // 清掉残留的云端读数，避免关闭后仍显示云端电量
+            if hellobikeCloud.cloudReading != nil {
+                pipeline.update(clearXiaohaReading: true)
+            }
+        }
+    }
+
     private func loadStoredBLEConfig() {
         do {
             bleCredentials = try credentialStore.loadCredentials()
@@ -2287,6 +2347,7 @@ final class DashboardController: ObservableObject {
                 autoTriggeredForWiFiKey = nil
                 pendingAutoCastWiFiKey = nil
                 lastBlockedAutoTriggerLogKey = nil
+                bootSelfExitRetriedForWiFiKey = nil
                 if hasEverConnectedBLE && autoConnectAndCastOnDashboardWiFi {
                     appendLog("[\(reason)] 仪表 Wi-Fi 已断开（原 \(oldKey)），已重置自动联动状态等待下次开机", category: "NINEBOT")
                 }
@@ -2311,6 +2372,9 @@ final class DashboardController: ObservableObject {
         }
         if lastBlockedAutoTriggerLogKey != nil && lastBlockedAutoTriggerLogKey != key {
             lastBlockedAutoTriggerLogKey = nil
+        }
+        if bootSelfExitRetriedForWiFiKey != nil && bootSelfExitRetriedForWiFiKey != key {
+            bootSelfExitRetriedForWiFiKey = nil
         }
 
         guard hasEverConnectedBLE && autoConnectAndCastOnDashboardWiFi else { return }
@@ -2494,6 +2558,22 @@ final class DashboardController: ObservableObject {
         keepAlive.onLog = { [weak self] msg in
             Task { @MainActor in
                 self?.appendLog(msg, category: "SYS")
+            }
+        }
+        cloudKeepAlive.onLog = { [weak self] msg in
+            Task { @MainActor in
+                self?.appendLog("云保活：" + msg, category: "BAT")
+            }
+        }
+        hellobikeCloud.onLog = { [weak self] msg in
+            Task { @MainActor in
+                self?.appendLog(msg, category: "BAT")
+            }
+        }
+        hellobikeCloud.onReading = { [weak self] reading in
+            Task { @MainActor in
+                guard let self, self.hellobikeCloudEnabled else { return }
+                self.pipeline.update(xiaohaReading: reading)
             }
         }
         sensorProvider.onLog = { [weak self] msg in
@@ -2728,6 +2808,30 @@ final class DashboardController: ObservableObject {
                     self.lastIdle5013ProbeUptime = 0
                     self.appendLog("收到车机 0x23:0x71/0xFF 退出通知，已回空载荷 ACK 并自动停止推流（保留蓝牙遥测）", category: "BLE")
                     self.stopNinebotStreaming(sendBLEStop: false, recordManualStop: false, fromDashboardExit: true)
+                    // 投屏开始后 30s 内车机就自退（mode=0→0xFF）：典型场景是车机重启中抢先投屏，
+                    // 其开机 UI 就绪后把投屏页踢回（用户看到的就是"投过去一片黑/又被踢回"）。
+                    // 自动联动发起的投屏等 12s（车机开机完成窗口）后自动补投一次，每个 Wi-Fi 会话只重试一次。
+                    let exitElapsed = ProcessInfo.processInfo.systemUptime - self.dashboardCastStartedAtUptime
+                    if exitElapsed < 30,
+                       self.lastCastStartedByAutoTrigger,
+                       let key = self.detectedDashboardWiFi?.sessionKey,
+                       self.bootSelfExitRetriedForWiFiKey != key,
+                       self.userManuallyStoppedForWiFiKey != key {
+                        self.bootSelfExitRetriedForWiFiKey = key
+                        self.stoppedByDashboardExitForWiFiKey = nil
+                        self.confirmedPowerOffSinceDashboardExit = false
+                        self.lastIdle5013Reachable = nil
+                        self.autoTriggeredForWiFiKey = nil
+                        self.lastBlockedAutoTriggerLogKey = nil
+                        self.appendLog("投屏开始 \(Int(exitElapsed))s 后车机即退屏（车机重启中投屏服务未就绪），12s 后自动补投一次", category: "BLE")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                            guard let self, !self.isStreamingToNinebot,
+                                  self.bootSelfExitRetriedForWiFiKey == key,
+                                  self.stoppedByDashboardExitForWiFiKey == nil,
+                                  self.userManuallyStoppedForWiFiKey != key else { return }
+                            self.evaluateDashboardWiFiAutoTrigger(reason: "车机启动秒退补投")
+                        }
+                    }
                 }
             }
         }
@@ -2872,7 +2976,10 @@ final class DashboardController: ObservableObject {
                 let prevPct = self.latestXiaohaReading?.percent
                 let prevPrefix = self.latestXiaohaReading?.devicePrefix
                 self.latestXiaohaReading = reading
-                self.pipeline.update(xiaohaReading: reading)
+                // 云端启用时不让 BLE 广播覆盖电量链（云端读数由 hellobikeCloud.onReading 注入）
+                if !self.hellobikeCloudEnabled {
+                    self.pipeline.update(xiaohaReading: reading)
+                }
                 if prevPct != reading.percent || prevPrefix != reading.devicePrefix {
                     self.appendLog("小哈锂电广播更新：\(reading.rawName) -> \(reading.percent)% (RSSI=\(reading.rssi) dBm)", category: "BAT")
                 }
@@ -3564,6 +3671,13 @@ final class DashboardController: ObservableObject {
                 // `false -> true` transition: dashboard projection service rebooted and came back online!
                 if prev == false {
                     self.appendLog("0xFF 退屏后 5013 探活：仪表已重新上线(\(replyDesc))", category: "NINEBOT")
+                    // 车机重启时网络协议栈先起来、视频解码管线数秒后才就绪（日志实证：5013 上线比
+                    // DIS 开机事件早 5~46 秒）。若此刻立即投屏+0x71 开屏，投屏页会先黑屏十几秒，
+                    // 甚至被车机开机流程再次踢回主页（mode=0→0xFF）。蓝牙确认当前仍是关机/锁车态时
+                    // 不抢跑：保持"曾 0xFF"拦截，等 handleObservedVehiclePowerState 收到开机事件后再投。
+                    if self.bleTelemetry.effectiveVehiclePoweredOn == false {
+                        return
+                    }
                     // Guard against handlebar manual exit when DIS 0x01:0xB2 is supported:
                     // only fast-wake on 5013 recovery once power-off/lock was confirmed via DIS 0x01:0xB2.
                     let allowFastWake = (self.bleTelemetry.disStatusRaw == nil) || self.confirmedPowerOffSinceDashboardExit

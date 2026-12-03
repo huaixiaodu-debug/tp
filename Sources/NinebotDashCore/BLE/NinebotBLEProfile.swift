@@ -316,6 +316,8 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
     public var powerWatts: Double?
     public var peakPowerWatts: Double = 0
     public var peakRegenWatts: Double = 0
+    /// 上一条被采纳的瞬时功率样本，用于"相邻样本连续性"毛刺甄别（峰值不被单点尖刺锁死）。
+    public var lastPowerSampleWatts: Double?
     public var batteryPercent: Int?
     public var packVoltageVolts: Double?
     public var activeVoltageSourceDesc: String?
@@ -406,6 +408,7 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
         case .power:
             powerWatts = nil
             lastPowerUpdatedUptime = nil
+            lastPowerSampleWatts = nil
         case .battery:
             batteryPercent = nil
             lastBatteryUpdatedUptime = nil
@@ -476,6 +479,7 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
         powerWatts = nil
         peakPowerWatts = 0
         peakRegenWatts = 0
+        lastPowerSampleWatts = nil
         lastPowerUpdatedUptime = nil
     }
 
@@ -523,10 +527,28 @@ public struct VehicleBLETelemetry: Sendable, Equatable {
             case .standard: Double(i16)
             case .unsignedTenthWatt: Double(u16) * 0.1
             }
+            // 毛刺过滤（第一层）：u16 原始寄存器偶发越界（错位解析 / 车机未就绪 / SPD 模式 raw≈60000），
+            // 单样本最高可达 6553W，会把"峰值功率"永久钉死在 6kW。
+            // 物理合理上限：已知母线电压时按 电压×80A（峰值放电电流极限）估算，未知时 6553W 硬顶。
+            let plausCap: Double = packVoltageVolts.map { max(1200.0, $0 * 80.0) } ?? 6553.0
+            guard watts.isFinite, watts <= plausCap, watts >= -plausCap else {
+                // 越界样本整体丢弃：既不更新瞬时值，也不触碰峰值。
+                return false
+            }
             powerWatts = watts
             lastPowerUpdatedUptime = uptime
-            if watts > peakPowerWatts { peakPowerWatts = watts }
-            if watts < peakRegenWatts { peakRegenWatts = watts }
+            // 毛刺过滤（第二层）：峰值只认"相邻样本连续"的读数。
+            // 轮询频率下真实峰值必然持续存在于多个相邻样本；单点尖刺（raw 翻转、半包错位）会被拒之门外。
+            // 阈值：|Δ| ≤ max(1500W, 两样本较大者×0.5)。真实加速在高斯滤波+高频轮询下单步远低于该值，
+            // 而毛刺（如 800→3000、raw 翻位到 6000+）单步突变量必然超限。
+            if let prev = lastPowerSampleWatts {
+                let jumpOK = abs(watts - prev) <= max(1500.0, max(abs(prev), abs(watts)) * 0.5)
+                if jumpOK {
+                    if watts > peakPowerWatts { peakPowerWatts = watts }
+                    if watts < peakRegenWatts { peakRegenWatts = watts }
+                }
+            }
+            lastPowerSampleWatts = watts
         case .battery, .tirePressure:
             return false
         case .voltage:
