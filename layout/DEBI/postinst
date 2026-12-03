@@ -1,0 +1,18 @@
+#!/bin/bash
+# Ninebot AutoCast - post-install
+# Loads the launch daemon. On roothide, path tools (launchctl) operate in the
+# jbroot-based namespace automatically via the vroot layer.
+
+PLIST="/Library/LaunchDaemons/com.ninebot.autocast.plist"
+
+# Ensure correct ownership/mode (dpkg may leave DEBI files as-is)
+chown root:wheel "$PLIST" 2>/dev/null || true
+chmod 644 "$PLIST" 2>/dev/null || true
+chown root:wheel /usr/bin/ninebotautocast 2>/dev/null || true
+chmod 755 /usr/bin/ninebotautocast 2>/dev/null || true
+
+# Unload stale instance if present, then load fresh.
+launchctl bootout system/com.ninebot.autocast 2>/dev/null || true
+launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
+
+exit 0

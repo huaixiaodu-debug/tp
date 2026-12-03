@@ -1,0 +1,8 @@
+* -text
+Makefile text eol=lf
+control text eol=lf
+*.mm text eol=lf
+*.plist text eol=lf
+*.yml text eol=lf
+postinst text eol=lf
+prerm text eol=lf

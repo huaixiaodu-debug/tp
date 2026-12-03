@@ -1,0 +1,4 @@
+#!/bin/bash
+# Ninebot AutoCast - pre-remove: unload the daemon before files are removed.
+launchctl bootout system/com.ninebot.autocast 2>/dev/null || launchctl unload -w /Library/LaunchDaemons/com.ninebot.autocast.plist 2>/dev/null || true
+exit 0

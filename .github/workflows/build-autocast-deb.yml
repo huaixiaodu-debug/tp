@@ -1,0 +1,126 @@
+name: Build Ninebot AutoCast deb
+
+on:
+  push:
+    branches: [ninebot-autocast]
+    tags: ['autocast-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autocast-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Package (roothide)
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      THEOS_PACKAGE_SCHEME: roothide
+
+    steps:
+      - name: Set build environment
+        run: echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+
+      - name: Checkout project
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          brew install make ldid xz
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install RootHide Theos
+        run: |
+          git clone --recursive --depth 1 --branch master https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" rev-parse HEAD
+          test -f "$THEOS/vendor/include/roothide.h"
+
+      - name: Install patched iOS 16.5 SDK
+        run: |
+          sdk_checkout="$RUNNER_TEMP/theos-sdks"
+          git clone --depth 1 --filter=blob:none --sparse --branch master https://github.com/theos/sdks.git "$sdk_checkout"
+          git -C "$sdk_checkout" sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$THEOS/sdks"
+          cp -R "$sdk_checkout/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          test -f "$THEOS/sdks/iPhoneOS16.5.sdk/SDKSettings.plist"
+
+      - name: Prepare DEBI scripts
+        run: |
+          chmod +x layout/DEBI/postinst layout/DEBI/prerm
+
+      - name: Build deb package
+        run: |
+          set -o pipefail
+          make ARCHS=arm64 clean 2>&1 | tee build-autocast.log
+          make -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-autocast.log
+
+      - name: Verify and stage artifact
+        run: |
+          set -e
+          deb=$(find packages -name '*.deb' -type f | head -1)
+          test -n "$deb" || { echo "no deb produced" >&2; exit 1; }
+          echo "Built: $deb"
+          dpkg-deb -c "$deb" | grep -E 'ninebotautocast|com.ninebot.autocast.plist' || true
+          cp "$deb" ninebot-autocast-roothide.deb
+          shasum -a 256 ninebot-autocast-roothide.deb | tee SHA256SUMS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ninebot-autocast-roothide
+          path: |
+            ninebot-autocast-roothide.deb
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-autocast
+          path: build-autocast.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  release:
+    name: Publish release
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ninebot-autocast-roothide
+          path: release-assets
+      - name: Publish packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release-assets
+          sha256sum ninebot-autocast-roothide.deb > SHA256SUMS
+          if gh release view ninebot-autocast-deb >/dev/null 2>&1; then
+            gh release upload ninebot-autocast-deb ninebot-autocast-roothide.deb SHA256SUMS --clobber
+          else
+            gh release create ninebot-autocast-deb ninebot-autocast-roothide.deb SHA256SUMS \
+              --title "Ninebot AutoCast 1.0.0 (roothide)" \
+              --notes "Auto-launch NinebotDash on dashboard Wi-Fi. Requires Sileo (no tweak injection needed)."
+          fi
