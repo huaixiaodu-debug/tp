@@ -412,9 +412,11 @@ public final class NitroBoostEngine {
             }
 
             let basePeak = max(learnedPeakWatts, voltageFloor)
-            // 绝对封顶：学习峰值不允许超过 参考下限×1.8（且不低于 2000W 兜底），
+            // 绝对封顶：学习峰值不允许超过 参考下限×1.8（按车型电压档等比缩放）。
             // 防止持续型功率毛刺按 +8%/帧指数抬升（1.08^N 可到数千瓦），把特效门槛永久抬起。
-            let peakHardCap = max(voltageFloor * 1.8, 2000.0)
+            // 不再用 2000W 兜底：那会让 48V 车型（floor 650W）的帽高达 3.1×floor，
+            // 毛刺可把触发门槛抬到 ~1640W——48V 车身永远给不出，氮气整段骑行不可触发。
+            let peakHardCap = voltageFloor * 1.8
             if fastPowerWatts > basePeak {
                 // Require sustained over-peak (~0.5 s) before learning upward so a
                 // single-frame telemetry glitch (BMS spike) cannot instantly inflate
