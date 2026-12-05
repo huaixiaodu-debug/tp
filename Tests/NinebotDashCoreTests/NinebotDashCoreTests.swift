@@ -471,6 +471,8 @@ final class NinebotDashCoreTests: XCTestCase {
         let rawRegen = UInt16(bitPattern: Int16(-620))
         XCTAssertTrue(tel.applyDecodedPayload(Data([UInt8(rawRegen & 0xFF), UInt8(rawRegen >> 8)]), for: .power))
         XCTAssertEqual(tel.powerWatts, -620.0)
+        // Glitch guard: peak/extreme only latches on two consecutive consistent samples — re-send to confirm
+        XCTAssertTrue(tel.applyDecodedPayload(Data([UInt8(rawRegen & 0xFF), UInt8(rawRegen >> 8)]), for: .power))
         XCTAssertEqual(tel.peakRegenWatts, -620.0)
     }
 
@@ -1094,7 +1096,7 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertEqual(DashboardTheme.fromSaved("aurorachord"), .auroraChord)
         XCTAssertEqual(DashboardTheme.fromSaved("puremap"), .pureMap)
         XCTAssertNil(DashboardTheme.fromSaved(""))
-        XCTAssertEqual(DashboardTheme.officialThemes.count, 14)
+        XCTAssertEqual(DashboardTheme.officialThemes.count, 15)
         XCTAssertEqual(
             DashboardTheme.allCases.count,
             DashboardTheme.officialThemes.count + DashboardTheme.communityThemes.count
@@ -3560,6 +3562,28 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertLessThan(firstUpcoming.x, -10.0, "Off-route polyline must split on the projected road, not at raw rider (0,0)")
     }
 
+    func testPowerGlitchFilterRejectsSixKilowattRawAndSpikeCannotLockPeak() throws {
+        // Field bug: SPD u16×0.1W register occasionally returns raw≈60000 (misaligned frame / head unit not ready),
+        // which used to latch the session peak at 6 kW forever. Two-layer filter must kill it.
+        var tel = VehicleBLETelemetry()
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0x5E, 0x15]), for: .voltage)) // 54.7 V → plausCap = max(1200, 54.7×80)=4376 W
+        XCTAssertFalse(tel.applyDecodedPayload(Data([0x60, 0xEA]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // raw 60000 → 6000 W > cap → sample rejected entirely
+        XCTAssertNil(tel.powerWatts)
+        XCTAssertEqual(tel.peakPowerWatts, 0, accuracy: 0.01)
+
+        // In-cap single-point spike must not latch the peak (800 → 3000 → 852 all plausible instantaneous values)
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0x20, 0x03]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // 800
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0xB8, 0x0B]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // 3000 (jump 2200 > max(1500, 1500))
+        XCTAssertEqual(tel.peakPowerWatts, 0, accuracy: 0.01)
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0x54, 0x03]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // 852 falls back
+        XCTAssertEqual(tel.peakPowerWatts, 0, accuracy: 0.01)
+
+        // Sustained real climb (852 → 1200 → 1600, consecutive) must still reach the peak
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0xB0, 0x04]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // 1200
+        XCTAssertTrue(tel.applyDecodedPayload(Data([0x40, 0x06]), for: .power, powerDecodingMode: .unsignedTenthWatt)) // 1600
+        XCTAssertEqual(tel.peakPowerWatts, 1600, accuracy: 0.01)
+    }
+
     func testPowerDecodingModeStandardVsUnsignedTenthWattAndBackwardCompat() throws {
         // Default factory profile must remain .standard (signed Int16 * 1 W, zero change for stock users)
         XCTAssertEqual(NinebotVehicleProfile.defaultTwoWheeler.powerDecodingMode, .standard)
@@ -3571,6 +3595,8 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertEqual(stdTel.powerWatts ?? -1, 1200.0, accuracy: 0.01)
         XCTAssertTrue(stdTel.applyDecodedPayload(Data([0xE4, 0xFD]), for: .power, powerDecodingMode: .standard)) // -540 W regen
         XCTAssertEqual(stdTel.powerWatts ?? 0, -540.0, accuracy: 0.01)
+        // Glitch guard: the regen extreme needs a consecutive confirming sample before it latches
+        XCTAssertTrue(stdTel.applyDecodedPayload(Data([0xE4, 0xFD]), for: .power, powerDecodingMode: .standard))
         XCTAssertEqual(stdTel.peakRegenWatts, -540.0, accuracy: 0.01)
 
         // Opt-in SPD mode: unsigned UInt16 * 0.1 W handles real field samples without Int16 wraparound
@@ -4305,7 +4331,7 @@ final class NinebotDashCoreTests: XCTestCase {
         XCTAssertEqual(stageMirrored.workRect.maxY, 540.0 - 34.0, accuracy: 0.01, "Bottom dock inset must lift lower slots automatically")
 
         // 3. Auto-Registry & Full Matrix Pixel Audit: All Registered Themes x Declared Screen Topologies x (Cruise + GPS-Only + Nav+TPMS)
-        XCTAssertEqual(DashboardTheme.officialThemes.count, 14)
+        XCTAssertEqual(DashboardTheme.officialThemes.count, 15)
         XCTAssertEqual(
             DashboardTheme.allCases.count,
             DashboardTheme.officialThemes.count + DashboardTheme.communityThemes.count
@@ -4324,7 +4350,7 @@ final class NinebotDashCoreTests: XCTestCase {
             XCTAssertTrue(theme.capabilities.supportsNavigation, "\(theme.rawValue) must support pluggable navigation")
             XCTAssertTrue(theme.capabilities.usesMapBackdrop, "\(theme.rawValue) must advertise map backdrop support")
             if theme.tier == .official {
-                XCTAssertEqual(theme.isContinuousDynamic, theme == .warpTunnel || theme == .firefly || theme == .auroraChord || theme == .pureMap)
+                XCTAssertEqual(theme.isContinuousDynamic, theme == .warpTunnel || theme == .firefly || theme == .auroraChord || theme == .pureMap || theme == .redlineSweep)
             }
             XCTAssertLessThanOrEqual(theme.styleTags.count, 3, "\(theme.rawValue) may declare at most 3 style tags")
             XCTAssertEqual(Set(theme.styleTags).count, theme.styleTags.count, "\(theme.rawValue) styleTags must be unique")

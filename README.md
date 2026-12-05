@@ -135,7 +135,7 @@ flowchart LR
 
 ## 内置主题
 
-基于 **FluxCluster 流光座舱引擎** 构建，支持在 App 内实时切换；全部 13 套主题均采用无框车机座舱 UI（Spec v3.3），原生支持 **可插拔高德导航视口**、**紧凑胎压胎温优显**、**功率 `W` ↔ 纵向 `±G` 同组件切换** 以及 `60 / 80 / 100 / 120 km/h` 最高刻度调节，由作者 [@Fancy](https://github.com/zyfzsi) 制作并内置于 NinebotDash：
+基于 **FluxCluster 流光座舱引擎** 构建，支持在 App 内实时切换；全部 14 套主题均采用无框车机座舱 UI（Spec v3.3），原生支持 **可插拔高德导航视口**、**紧凑胎压胎温优显**、**功率 `W` ↔ 纵向 `±G` 同组件切换** 以及 `60 / 80 / 100 / 120 km/h` 最高刻度调节，由作者 [@Fancy](https://github.com/zyfzsi) 制作并内置于 NinebotDash：
 
 | 主题 | 预览 | 简介 | 作者 / 来源 |
 | :--- | :---: | :--- | :--- |
@@ -152,6 +152,7 @@ flowchart LR
 | **11. 运动霓虹**<br>`cyber` | <img src="assets/cyber.jpg" alt="运动霓虹" width="220" /> | 赛博霓虹车机风格：青紫双色霓虹速度环与高对比度车速，搭配无框遥测读数、紧凑胎压状态与功率/纵向 G 圆表，适合夜间骑行。 | 作者：[@Fancy](https://github.com/zyfzsi)<br>来源：NinebotDash |
 | **12. 赛道遥测**<br>`track` | <img src="assets/track.jpg" alt="赛道遥测" width="220" /> | 赛道遥测横条风格：顶部全宽分段式速度/红线负荷灯带，搭配大字号车速、双向功率/纵向 G 计量条与无框遥测分区。 | 作者：[@Fancy](https://github.com/zyfzsi)<br>来源：NinebotDash |
 | **13. 极简高亮**<br>`daylight` | <img src="assets/daylight.jpg" alt="极简高亮" width="220" /> | 白底黑字日间高反差风格：纯白底色配粗黑大号车速、高对比度刻度条与深色紧凑胎压/电量读数，适合正午强光阅读。 | 作者：[@Fancy](https://github.com/zyfzsi)<br>来源：NinebotDash |
+| **14. 超跑自检座舱**<br>`redline_sweep` | — | 基于超跑座舱：新增开机自检扫表（指针扫满回落 + SYSTEM CHECK）、功率涌冲换挡扫光 + SHIFT 提示、加速径向速度线，保留原双表盘金属座舱与导航视口。 | 作者：[@huaixiaodu-debug](https://github.com/huaixiaodu-debug)<br>来源：NinebotDash 定制 |
 
 ### 社区主题与投稿共创
 

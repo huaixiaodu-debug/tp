@@ -203,6 +203,7 @@ public final class NitroBoostEngine {
     private var holdDropGraceSec: Double = 0.0
     private var learnedPeakWatts: Double = 0.0
     private var fastPowerWatts: Double = 0.0
+    private var overPeakSec: Double = 0.0
     private var hasPowerHistory: Bool = false
     private var smoothedSpeedKmh: Double = 0.0
     private var hasSpeedHistory: Bool = false
@@ -231,6 +232,7 @@ public final class NitroBoostEngine {
         holdDropGraceSec = 0.0
         learnedPeakWatts = 0.0
         fastPowerWatts = 0.0
+        overPeakSec = 0.0
         hasPowerHistory = false
         smoothedSpeedKmh = 0.0
         hasSpeedHistory = false
@@ -520,15 +522,34 @@ public final class NitroBoostEngine {
             }
 
             let basePeak = max(learnedPeakWatts, voltageFloor)
+            // 绝对封顶：学习峰值不允许超过 参考下限×1.8（按车型电压档等比缩放）。
+            // 防止持续型功率毛刺按 +8%/帧指数抬升（1.08^N 可到数千瓦），把特效门槛永久抬起。
+            // 不再用 2000W 兜底：那会让 48V 车型（floor 650W）的帽高达 3.1×floor，
+            // 毛刺可把触发门槛抬到 ~1640W——48V 车身永远给不出，氮气整段骑行不可触发。
+            let peakHardCap = voltageFloor * 1.8
             if fastPowerWatts > basePeak {
-                let upAlpha = 1.0 - exp(-dt / 0.22)
-                learnedPeakWatts = basePeak + (fastPowerWatts - basePeak) * upAlpha
+                // Require sustained over-peak (~0.5 s) before learning upward so a
+                // single-frame telemetry glitch (BMS spike) cannot instantly inflate
+                // the learned peak and lock nitro triggers out for minutes.
+                overPeakSec += dt
+                if overPeakSec >= 0.5 {
+                    let upAlpha = 1.0 - exp(-dt / 0.22)
+                    let candidate = basePeak + (fastPowerWatts - basePeak) * upAlpha
+                    // Cap a single accepted upward step at +8% to bound worst-case growth.
+                    learnedPeakWatts = min(candidate, basePeak * 1.08, peakHardCap)
+                }
             } else {
-                // Slow envelope decay (~1.5%/min) so city red lights never erode the learned peak power.
-                learnedPeakWatts = max(voltageFloor, basePeak * (1.0 - 0.00025 * dt))
+                overPeakSec = 0.0
+                // Fast recovery: glitch-inflated peaks decay back within seconds
+                // (0.02/s half-life ~35 s; the old 0.0012/s took ~10 min, which is
+                // exactly the "nitro effect disappears after riding a while" bug).
+                // v1.6.5 upstream slowed this to 0.00025/s; keep fast decay + hard cap
+                // so a glitch-inflated peak cannot suppress nitro for the whole ride.
+                learnedPeakWatts = max(voltageFloor, min(basePeak * (1.0 - 0.02 * dt), peakHardCap))
             }
         } else {
             hasPowerHistory = false
+            overPeakSec = 0.0
         }
 
         let effectiveRefPower = max(voltageFloor, learnedPeakWatts)

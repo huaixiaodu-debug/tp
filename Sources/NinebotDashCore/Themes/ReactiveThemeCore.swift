@@ -120,6 +120,9 @@ public final class ReactiveThemeState {
     public var lastStamp: Double = -1.0
     public var dt: Double = 0.0
     public var didSnap: Bool = true
+    /// Absolute clock stamp of the current theme/screen activation. Reset on every context switch.
+    /// Themes with intro animations (e.g. redlineSweep boot self-check) use `now - themeStartStamp`.
+    public var themeStartStamp: Double = -1.0
 
     // Smooth component presence channels [0.0 ... 1.0]
     public var navMix: Double = 0.0
@@ -219,6 +222,9 @@ public func beginReactiveThemeFrame(
     state.activeThemeKey = themeKey
     state.activeScreenId = screen.id
     state.lastStamp = now
+    if snap {
+        state.themeStartStamp = now
+    }
     state.dt = dt
     state.didSnap = snap
 
