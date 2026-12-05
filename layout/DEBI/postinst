@@ -15,4 +15,7 @@ chmod 755 /usr/bin/ninebotautocast 2>/dev/null || true
 launchctl bootout system/com.ninebot.autocast 2>/dev/null || true
 launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
 
+# Kick-start immediately so upgrades pick up the new binary without a reboot.
+launchctl kickstart -k system/com.ninebot.autocast 2>/dev/null || true
+
 exit 0
