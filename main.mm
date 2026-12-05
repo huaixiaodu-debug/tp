@@ -118,8 +118,8 @@ static NSString *scanForBundleID(void) {
         NSArray<NSString *> *apps = [fm contentsOfDirectoryAtPath:uuidPath error:nil];
         for (NSString *app in apps) {
             if (![app.pathExtension isEqualToString:@"app"]) continue;
-            NSString *plistPath = [uuidPath stringByAppendingPathComponent:
-                                   app stringByAppendingPathComponent:@"Info.plist"];
+            NSString *appPath = [uuidPath stringByAppendingPathComponent:app];
+            NSString *plistPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
             NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
             NSString *bid = info[@"CFBundleIdentifier"];
             NSInteger score = scoreBundleID(bid);
