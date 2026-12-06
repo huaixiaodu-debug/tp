@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+A76AE507DEB711D4975CEB70 /* HellobikeCloudClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEBE83798DA4FB3569180EEC /* HellobikeCloudClient.swift */; };
 		2CA16B31FED43AAEFC452DCE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 992E5E25203626C8BFB9D8E9 /* Assets.xcassets */; };
 		971FB0E70BBDC99E4F43F2D8 /* AppUpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 143B67FF123FA0AEEA82E792 /* AppUpdateChecker.swift */; };
 		D42CFA9169109E416D8DEA72 /* NinebotBLEAdvertisement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E9A40B495DD34B0FA6BF10 /* NinebotBLEAdvertisement.swift */; };
@@ -219,6 +220,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+CEBE83798DA4FB3569180EEC /* HellobikeCloudClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HellobikeCloudClient.swift"; path = "iOSApp/HellobikeCloudClient.swift"; sourceTree = "<group>"; };
 		5CFA092228951739AEBA7652 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "iOSApp/Info.plist"; sourceTree = "<group>"; };
 		992E5E25203626C8BFB9D8E9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "iOSApp/Assets.xcassets"; sourceTree = "<group>"; };
 		F062CD4F08FC9E92F14C4268 /* NinebotDash.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "NinebotDash.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -665,6 +667,7 @@
 				6AA45959B827CC7286577649 /* CoreBluetoothTransport.swift */,
 				5F9D2AC685C3B76EA674AEA1 /* DashboardController.swift */,
 				33CC8BFDC3BFEDB79D3AB333 /* ExternalControllerSettingsView.swift */,
+				CEBE83798DA4FB3569180EEC /* HellobikeCloudClient.swift */,
 				5868001BE61ED271BD4BBFA0 /* KeychainCredentialStore.swift */,
 				EC389918DA4F52DD0869990A /* LocationMotionProvider.swift */,
 				3AB440BA74E3CE915057FDAF /* NavigationSheetView.swift */,
@@ -955,6 +958,7 @@
 				7700BF7AD9821E2EF80CBBAB /* CoreBluetoothTransport.swift in Sources */,
 				35F21487CD084E7E751A2D65 /* DashboardController.swift in Sources */,
 				0A435A5CDCEEE12BCDF67B79 /* ExternalControllerSettingsView.swift in Sources */,
+				A76AE507DEB711D4975CEB70 /* HellobikeCloudClient.swift in Sources */,
 				6BD883AB92227B6AB7EFD70E /* KeychainCredentialStore.swift in Sources */,
 				9A88D73233F8CA4D5AA34C10 /* LocationMotionProvider.swift in Sources */,
 				E68A773862B90917018B6ABA /* NavigationSheetView.swift in Sources */,
@@ -1011,7 +1015,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 33;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iOSApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -1033,7 +1037,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 33;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iOSApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
