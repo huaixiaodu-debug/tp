@@ -1,4 +1,8 @@
-// Ninebot AutoCast Tweak v2.0.0
+// Ninebot AutoCast Tweak v2.0.2
+// v2.0.2: GCD dispatch timer replaced with a plain detached pthread loop —
+// the v2.0.1 GCD timer demonstrably never fired inside SpringBoard (loaded
+// line written, zero ticks in 12 min, trigger file ignored). First tick now
+// logs unconditionally so worker liveness is never ambiguous.
 // ---------------------------------------------------------------------------
 // Injected into SpringBoard itself. Everything the old daemon did, but:
 //   * launch is SpringBoard launching its own app (SBSLaunchApplication-
@@ -26,6 +30,7 @@
 #import <arpa/inet.h>
 #import <syslog.h>
 #import <unistd.h>
+#import <pthread.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
 
 #define BASE_BUNDLE_ID "com.zyfzsi.ninebotdash"
@@ -92,6 +97,7 @@ static CFAbsoluteTime gLastEn0Report = 0;
 static CFAbsoluteTime gLastHeartbeat = 0;
 static BOOL gIncludeAmbiguous = NO;
 static BOOL gDisabled = NO;
+static int gTickCount = 0;
 
 // ---------------------------------------------------------------- discovery --
 
@@ -310,6 +316,10 @@ static void runAttempt(NSString *reason) {
 
 static void doTick(void) {
     @autoreleasepool {
+        gTickCount++;
+        if (gTickCount == 1) {
+            aclog(@"tick #1 fired — worker thread alive; en0=%@", en0IPv4List());
+        }
         if (gDisabled) {
             gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
             if (!gDisabled) aclog(@"'disable' file removed — re-enabled");
@@ -377,6 +387,21 @@ static void doTick(void) {
 
 // ------------------------------------------------------------------- load ---
 
+static void *acWorker(void *arg) {
+    (void)arg;
+    for (;;) {
+        @autoreleasepool {
+            @try {
+                doTick();
+            } @catch (NSException *e) {
+                aclog(@"tick exception: %@ — %@", e.name, e.reason);
+            }
+        }
+        sleep(2);
+    }
+    return NULL;
+}
+
 %ctor {
     @autoreleasepool {
         NSError *err = nil;
@@ -386,18 +411,12 @@ static void doTick(void) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.2 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
-        dispatch_queue_t q = dispatch_queue_create("com.ninebot.autocast.tweak", DISPATCH_QUEUE_SERIAL);
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
-                                  2 * NSEC_PER_SEC, NSEC_PER_SEC);
-        __block int started = 0;
-        dispatch_source_set_event_handler(timer, ^{
-            (void)started;
-            doTick();
-        });
-        dispatch_resume(timer);
+        pthread_t th;
+        int rc = pthread_create(&th, NULL, acWorker, NULL);
+        aclog(@"worker pthread_create rc=%d", rc);
+        if (rc == 0) pthread_detach(th);
     }
 }
