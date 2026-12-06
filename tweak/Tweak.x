@@ -1,0 +1,402 @@
+// Ninebot AutoCast Tweak v2.0.0
+// ---------------------------------------------------------------------------
+// Injected into SpringBoard itself. Everything the old daemon did, but:
+//   * launch is SpringBoard launching its own app (SBSLaunchApplication-
+//     WithIdentifier called in-process) — no external-daemon entitlement
+//     problems, no launchd load uncertainty on roothide;
+//   * logs go to /var/mobile/Documents/NinebotAutoCast/tweak.log — plain
+//     mobile-user files, readable by Filza with NO root and immune to the
+//     roothide /var/log remap that hid the daemon's log;
+//   * if injection works at all the log file appears within 2 seconds of
+//     SpringBoard start — the file's existence IS the health check.
+//
+// Manual test WITHOUT the bike: create an empty file named "trigger" in
+// /var/mobile/Documents/NinebotAutoCast/ with Filza → forces one full
+// discover+launch attempt and logs the return codes.
+//
+// Options (all are just files in the same folder, content ignored):
+//   include-ambiguous  also match 192.168.1.x / 192.168.0.x subnets
+//   disable            stop doing anything (still logs one line per load)
+
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <dlfcn.h>
+#import <ifaddrs.h>
+#import <arpa/inet.h>
+#import <syslog.h>
+#import <unistd.h>
+#import <SystemConfiguration/CaptiveNetwork.h>
+
+#define BASE_BUNDLE_ID "com.zyfzsi.ninebotdash"
+#define SBS_PATH "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices"
+#define LS_PATH  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices"
+#define APPS_ROOT  "/var/containers/Bundle/Application"
+
+static NSString *const kDir     = @"/var/mobile/Documents/NinebotAutoCast";
+static NSString *const kLogPath = @"/var/mobile/Documents/NinebotAutoCast/tweak.log";
+static NSString *const kTrigger = @"/var/mobile/Documents/NinebotAutoCast/trigger";
+static NSString *const kAmbig   = @"/var/mobile/Documents/NinebotAutoCast/include-ambiguous";
+static NSString *const kDisable = @"/var/mobile/Documents/NinebotAutoCast/disable";
+
+// rotation: trim to last 128 KB once past 256 KB
+static const unsigned long long kLogMaxBytes = 256 * 1024;
+static const unsigned long long kLogKeepBytes = 128 * 1024;
+
+static void aclog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void aclog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *body = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    static NSDateFormatter *df = nil;
+    if (!df) {
+        df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    }
+    NSString *line = [NSString stringWithFormat:@"[%@] %s\n",
+                      [df stringFromDate:[NSDate date]], body.UTF8String];
+
+    @try {
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:kLogPath];
+        if (!fh) {
+            [line writeToFile:kLogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        [fh seekToEndOfFile];
+        if ([fh seekToEndOfFile] > kLogMaxBytes) {
+            [fh closeFile];
+            NSData *all = [NSData dataWithContentsOfFile:kLogPath];
+            if (all.length > kLogKeepBytes) {
+                NSData *tail = [all subdataWithRange:NSMakeRange(all.length - kLogKeepBytes, kLogKeepBytes)];
+                [tail writeToFile:kLogPath atomically:YES];
+            }
+            fh = [NSFileHandle fileHandleForWritingAtPath:kLogPath];
+            [fh seekToEndOfFile];
+        }
+        [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [fh closeFile];
+    } @catch (NSException *e) {
+        // never crash SpringBoard over logging
+    }
+    syslog(LOG_NOTICE, "NinebotAutoCastTweak: %s", body.UTF8String);
+}
+
+// ------------------------------------------------------------------- state --
+
+static NSString *gLatchedKey = nil;
+static NSString *gCachedBundleID = nil;
+static CFAbsoluteTime gNextRetryStamp = 0;
+static CFAbsoluteTime gLastEn0Report = 0;
+static CFAbsoluteTime gLastHeartbeat = 0;
+static BOOL gIncludeAmbiguous = NO;
+static BOOL gDisabled = NO;
+
+// ---------------------------------------------------------------- discovery --
+
+static NSInteger scoreBundleID(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return NSNotFound;
+    NSString *base = @BASE_BUNDLE_ID;
+    if ([bid isEqualToString:base]) return 0;
+    if ([bid hasPrefix:[base stringByAppendingString:@"."]]) return 1;
+    return NSNotFound;
+}
+
+static NSString *scanFS(NSMutableArray<NSString *> *out) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *uuidDirs = [fm contentsOfDirectoryAtPath:@APPS_ROOT error:nil];
+    if (!uuidDirs) {
+        aclog(@"scanFS: cannot list %s", APPS_ROOT);
+        if (out) [out addObject:@"<cannot read AppBundles root>"];
+        return nil;
+    }
+    NSString *best = nil;
+    NSInteger bestScore = NSNotFound;
+    for (NSString *uuid in uuidDirs) {
+        NSString *uuidPath = [@APPS_ROOT stringByAppendingPathComponent:uuid];
+        NSArray<NSString *> *apps = [fm contentsOfDirectoryAtPath:uuidPath error:nil];
+        for (NSString *app in apps) {
+            if (![app.pathExtension isEqualToString:@"app"]) continue;
+            NSString *plistPath = [[uuidPath stringByAppendingPathComponent:app]
+                                   stringByAppendingPathComponent:@"Info.plist"];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+            NSString *bid = info[(id)kCFBundleIdentifierKey];
+            NSInteger score = scoreBundleID(bid);
+            if (score == NSNotFound) continue;
+            if (out) [out addObject:[NSString stringWithFormat:@"%@(score=%ld)", bid, (long)score]];
+            if (score < bestScore) {
+                bestScore = score;
+                best = bid;
+                if (score == 0) return best;
+            }
+        }
+    }
+    return best;
+}
+
+static id lsWorkspace(void) {
+    static id ws = nil;
+    static BOOL tried = NO;
+    if (tried) return ws;
+    tried = YES;
+    if (!dlopen(LS_PATH, RTLD_LAZY)) {
+        aclog(@"dlopen LaunchServices failed: %s", dlerror());
+        return nil;
+    }
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    if (!cls) {
+        aclog(@"LSApplicationWorkspace class not found");
+        return nil;
+    }
+    id (*msg0)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    ws = msg0((id)cls, sel_registerName("defaultWorkspace"));
+    return ws;
+}
+
+static NSString *scanWorkspace(NSMutableArray<NSString *> *out) {
+    id ws = lsWorkspace();
+    if (!ws) return nil;
+    NSArray *(*allApps)(id, SEL) = (NSArray *(*)(id, SEL))objc_msgSend;
+    NSArray *apps = allApps(ws, sel_registerName("allApplications"));
+    if (![apps isKindOfClass:[NSArray class]]) {
+        aclog(@"allApplications returned non-array");
+        return nil;
+    }
+    NSString *(*strGet)(id, SEL) = (NSString *(*)(id, SEL))objc_msgSend;
+    NSString *best = nil;
+    NSInteger bestScore = NSNotFound;
+    for (id proxy in apps) {
+        NSString *bid = strGet(proxy, sel_registerName("bundleIdentifier"));
+        NSInteger score = scoreBundleID(bid);
+        if (score == NSNotFound) continue;
+        if (out) [out addObject:[NSString stringWithFormat:@"%@(score=%ld)", bid, (long)score]];
+        if (score < bestScore) {
+            bestScore = score;
+            best = bid;
+            if (score == 0) return best;
+        }
+    }
+    return best;
+}
+
+static NSString *resolvedBundleID(void) {
+    if (gCachedBundleID) return gCachedBundleID;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    NSString *best = scanFS(cands);
+    if (!best) best = scanWorkspace(cands);
+    aclog(@"discovery: [%@] -> resolved %@",
+          cands.count ? [cands componentsJoinedByString:@", "] : @"no candidates",
+          best ?: @"(none)");
+    gCachedBundleID = best;
+    return best;
+}
+
+// ---------------------------------------------------------------- launching --
+
+static BOOL launchViaSBS(NSString *bundleID, int *sbsCode) {
+    *sbsCode = -999;
+    void *handle = dlopen(SBS_PATH, RTLD_LAZY);
+    if (!handle) {
+        aclog(@"dlopen SpringBoardServices failed: %s", dlerror());
+        return NO;
+    }
+    int (*openApp)(CFStringRef, Boolean) =
+        (int (*)(CFStringRef, Boolean))dlsym(handle, "SBSLaunchApplicationWithIdentifier");
+    if (!openApp) {
+        aclog(@"dlsym SBSLaunchApplicationWithIdentifier failed");
+        dlclose(handle);
+        return NO;
+    }
+    CFStringRef bid = (__bridge CFStringRef)bundleID;
+    int ret = openApp(bid, false);
+    dlclose(handle);
+    *sbsCode = ret;
+    return ret == 0;
+}
+
+static int launchViaLSWorkspace(NSString *bundleID) {
+    id ws = lsWorkspace();
+    if (!ws) return -1;
+    BOOL (*open1)(id, SEL, id) = (BOOL (*)(id, SEL, id))objc_msgSend;
+    return open1(ws, sel_registerName("openApplicationWithBundleID:"), bundleID) ? 1 : 0;
+}
+
+static BOOL tryLaunch(NSString *bid, NSString *reason) {
+    int sbsCode = -999;
+    BOOL ok = launchViaSBS(bid, &sbsCode);
+    if (ok) {
+        aclog(@"launch(%@) via SBS ok: %@", reason, bid);
+        return YES;
+    }
+    int lsRes = launchViaLSWorkspace(bid);
+    aclog(@"launch(%@) %@: SBS=%d, LSWorkspace=%d", reason, bid, sbsCode, lsRes);
+    if (lsRes == 1) {
+        aclog(@"launch(%@) via LSWorkspace ok: %@", reason, bid);
+        return YES;
+    }
+    aclog(@"BOTH launch paths failed for %@ (SBS=%d LSWorkspace=%d)", bid, sbsCode, lsRes);
+    return NO;
+}
+
+// --------------------------------------------------------------- detection --
+
+static NSString *en0IPv4List(void) {
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) == -1) return @"<getifaddrs failed>";
+    NSMutableArray<NSString *> *ips = [NSMutableArray array];
+    for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || strcmp(ifa->ifa_name, "en0") != 0) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        char ip[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+        [ips addObject:[NSString stringWithUTF8String:ip]];
+    }
+    freeifaddrs(ifaddr);
+    return ips.count ? [ips componentsJoinedByString:@", "] : @"<none>";
+}
+
+static NSString *currentSSID(void) {
+    @autoreleasepool {
+        CFArrayRef interfaces = CNCopySupportedInterfaces();
+        if (!interfaces) return nil;
+        NSString *ssid = nil;
+        CFIndex n = CFArrayGetCount(interfaces);
+        for (CFIndex i = 0; i < n && !ssid; i++) {
+            CFStringRef iface = (CFStringRef)CFArrayGetValueAtIndex(interfaces, i);
+            CFDictionaryRef info = CNCopyCurrentNetworkInfo(iface);
+            if (!info) continue;
+            ssid = (__bridge_transfer NSString *)CFDictionaryGetValue(info, kCNNetworkInfoKeySSID);
+            if (ssid) ssid = [ssid copy];
+            CFRelease(info);
+        }
+        CFRelease(interfaces);
+        return ssid;
+    }
+}
+
+static NSString *dashboardWiFiKey(void) {
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) == -1) return nil;
+    NSString *result = nil;
+    for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || strcmp(ifa->ifa_name, "en0") != 0) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        char ip[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+        BOOL match = NO;
+        if (strncmp(ip, "192.168.49.", 11) == 0) match = YES;
+        else if (strncmp(ip, "192.168.169.", 12) == 0) match = YES;
+        else if (gIncludeAmbiguous && strncmp(ip, "192.168.1.", 10) == 0) match = YES;
+        else if (gIncludeAmbiguous && strncmp(ip, "192.168.0.", 10) == 0) match = YES;
+        if (match) { result = [NSString stringWithUTF8String:ip]; break; }
+    }
+    freeifaddrs(ifaddr);
+    return result;
+}
+
+// -------------------------------------------------------------------- tick --
+
+static void runAttempt(NSString *reason) {
+    NSString *bid = resolvedBundleID();
+    if (!bid) {
+        aclog(@"attempt(%@): no dashboard app found — check 'discovery:' lines above; log SSIDs seen on this device", reason);
+        return;
+    }
+    (void)tryLaunch(bid, reason);
+}
+
+static void doTick(void) {
+    @autoreleasepool {
+        if (gDisabled) {
+            gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
+            if (!gDisabled) aclog(@"'disable' file removed — re-enabled");
+            return;
+        }
+        gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        BOOL triggerNow = [fm fileExistsAtPath:kTrigger];
+        if (triggerNow) {
+            [fm removeItemAtPath:kTrigger error:nil];
+            aclog(@"trigger file detected — forcing launch attempt");
+            NSString *ssid = currentSSID();
+            aclog(@"manual trigger: en0=%@, ssid=%@", en0IPv4List(), ssid ?: @"<unavailable>");
+            gCachedBundleID = nil;
+            runAttempt(@"manual-trigger");
+            return;
+        }
+
+        NSString *key = dashboardWiFiKey();
+        if (!key) {
+            if (gLatchedKey) {
+                aclog(@"left dashboard Wi-Fi, latch re-armed");
+                gLatchedKey = nil;
+                gNextRetryStamp = 0;
+            }
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - gLastHeartbeat > 300.0) {
+                gLastHeartbeat = now;
+                NSString *ips = en0IPv4List();
+                if (![ips isEqualToString:@"<none>"])
+                    aclog(@"hb: alive; en0=%@", ips);
+            }
+            if (now - gLastEn0Report > 60.0) {
+                NSString *ips = en0IPv4List();
+                if (![ips isEqualToString:@"<none>"] && ![ips containsString:@"169.254"]) {
+                    NSString *ssid = currentSSID();
+                    aclog(@"no dashboard-subnet match; en0=%@ ssid=%@", ips, ssid ?: @"<n/a>");
+                    gLastEn0Report = now;
+                }
+            }
+            return;
+        }
+        if ([key isEqualToString:gLatchedKey]) return;
+
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now < gNextRetryStamp) return;
+
+        NSString *ssid = currentSSID();
+        aclog(@"dashboard Wi-Fi matched (%@, ssid=%@)", key, ssid ?: @"<n/a>");
+        NSString *bid = resolvedBundleID();
+        if (!bid) {
+            gNextRetryStamp = now + 10.0;
+            return;
+        }
+        if (tryLaunch(bid, key)) {
+            gLatchedKey = [key copy];
+            gNextRetryStamp = 0;
+        } else {
+            gCachedBundleID = nil;
+            gNextRetryStamp = now + 5.0;
+        }
+    }
+}
+
+// ------------------------------------------------------------------- load ---
+
+%ctor {
+    @autoreleasepool {
+        NSError *err = nil;
+        [[NSFileManager defaultManager] createDirectoryAtPath:kDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:&err];
+        gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
+        gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
+        aclog(@"Tweak v2.0.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+              getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
+
+        dispatch_queue_t q = dispatch_queue_create("com.ninebot.autocast.tweak", DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                                  2 * NSEC_PER_SEC, NSEC_PER_SEC);
+        __block int started = 0;
+        dispatch_source_set_event_handler(timer, ^{
+            (void)started;
+            doTick();
+        });
+        dispatch_resume(timer);
+    }
+}

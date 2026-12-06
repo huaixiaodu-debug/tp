@@ -1,8 +1,5 @@
 include $(THEOS)/makefiles/common.mk
 
-TOOL_NAME = ninebotautocast
-ninebotautocast_FILES = main.mm
-ninebotautocast_FRAMEWORKS = CoreFoundation Foundation
-ninebotautocast_CODESIGN_FLAGS = -SEntitlements.plist
+THEOS_SUBPROJECTS = daemon tweak
 
-include $(THEOS_MAKE_PATH)/tool.mk
+include $(THEOS_MAKE_PATH)/aggregate.mk

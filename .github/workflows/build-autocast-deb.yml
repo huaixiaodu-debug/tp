@@ -61,28 +61,34 @@ jobs:
         run: |
           chmod +x layout/DEBI/postinst layout/DEBI/prerm
 
-      - name: Build deb package
+      - name: Build debs (daemon + tweak subprojects)
         run: |
           set -o pipefail
           make ARCHS=arm64 clean 2>&1 | tee build-autocast.log
           make -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-autocast.log
 
-      - name: Verify and stage artifact
+      - name: Verify and stage artifacts
         run: |
           set -e
-          deb=$(find packages -name '*.deb' -type f | head -1)
-          test -n "$deb" || { echo "no deb produced" >&2; exit 1; }
-          echo "Built: $deb"
-          dpkg-deb -c "$deb" | grep -E 'ninebotautocast|com.ninebot.autocast.plist' || true
-          cp "$deb" ninebot-autocast-roothide.deb
-          shasum -a 256 ninebot-autocast-roothide.deb | tee SHA256SUMS
+          deb_d=$(find packages -name 'com.ninebot.autocast_*.deb' -type f | head -1)
+          deb_t=$(find packages -name 'com.ninebot.autocast.tweak_*.deb' -type f | head -1)
+          test -n "$deb_d" || { echo "daemon deb missing" >&2; exit 1; }
+          test -n "$deb_t" || { echo "tweak deb missing" >&2; exit 1; }
+          echo "Built daemon: $deb_d"
+          echo "Built tweak:  $deb_t"
+          dpkg-deb -c "$deb_d" | grep -E 'ninebotautocast|com.ninebot.autocast.plist' || true
+          dpkg-deb -c "$deb_t" | grep -E 'AutoCastTweak' || true
+          cp "$deb_d" ninebot-autocast-roothide.deb
+          cp "$deb_t" ninebot-autocast-tweak-roothide.deb
+          shasum -a 256 ninebot-autocast-roothide.deb ninebot-autocast-tweak-roothide.deb | tee SHA256SUMS
 
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ninebot-autocast-roothide
           path: |
             ninebot-autocast-roothide.deb
+            ninebot-autocast-tweak-roothide.deb
             SHA256SUMS
           if-no-files-found: error
           retention-days: 30
@@ -116,30 +122,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd release-assets
-          sha256sum ninebot-autocast-roothide.deb > SHA256SUMS
+          sha256sum ninebot-autocast-roothide.deb ninebot-autocast-tweak-roothide.deb > SHA256SUMS
           if gh release view ninebot-autocast-deb >/dev/null 2>&1; then
-            gh release upload ninebot-autocast-deb ninebot-autocast-roothide.deb SHA256SUMS --clobber
+            gh release upload ninebot-autocast-deb ninebot-autocast-roothide.deb ninebot-autocast-tweak-roothide.deb SHA256SUMS --clobber
           else
-            gh release create ninebot-autocast-deb ninebot-autocast-roothide.deb SHA256SUMS \
-              --title "Ninebot AutoCast 1.0.0 (roothide)" \
-              --notes "Auto-launch NinebotDash on dashboard Wi-Fi. Requires Sileo (no tweak injection needed)."
+            gh release create ninebot-autocast-deb ninebot-autocast-roothide.deb ninebot-autocast-tweak-roothide.deb SHA256SUMS \
+              --title "Ninebot AutoCast (roothide)" \
+              --notes "daemon (no injection) + SpringBoard tweak (recommended on roothide). Tweak log: /var/mobile/Documents/NinebotAutoCast/tweak.log"
           fi
 
-      - name: Mirror deb to artifact branch (raw-download friendly)
+      - name: Mirror debs to artifact branch (raw-download friendly)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -e
           cp release-assets/ninebot-autocast-roothide.deb "$RUNNER_TEMP/autocast.deb"
+          cp release-assets/ninebot-autocast-tweak-roothide.deb "$RUNNER_TEMP/autocast-tweak.deb"
           cp release-assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout --orphan autocast-artifact
           git rm -rf . >/dev/null 2>&1 || true
           cp "$RUNNER_TEMP/autocast.deb" ninebot-autocast-roothide.deb
+          cp "$RUNNER_TEMP/autocast-tweak.deb" ninebot-autocast-tweak-roothide.deb
           cp "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
-          git add -f ninebot-autocast-roothide.deb SHA256SUMS
-          git commit -q -m "Ninebot AutoCast deb artifact"
+          git add -f ninebot-autocast-roothide.deb ninebot-autocast-tweak-roothide.deb SHA256SUMS
+          git commit -q -m "Ninebot AutoCast deb artifacts (daemon + tweak)"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
           git push --force origin autocast-artifact
