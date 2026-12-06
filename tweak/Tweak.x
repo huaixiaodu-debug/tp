@@ -1,4 +1,9 @@
-// Ninebot AutoCast Tweak v2.0.3
+// Ninebot AutoCast Tweak v2.0.4
+// v2.0.4: primary trigger = exact SSID match (default DIRECT-9c4hZd233, the
+// user's dashboard AP at 192.168.1.1 - a subnet too common for IP matching).
+// Put any other hotspot name into a file named 'ssid' (same folder) to retarget.
+// Legacy IP-subnet rules (192.168.49.x / 192.168.169.x, optionally 1.x/0.x via
+// include-ambiguous) still work as secondary triggers.
 // v2.0.2: GCD dispatch timer replaced with a plain detached pthread loop -
 // the v2.0.1 GCD timer demonstrably never fired inside SpringBoard (loaded
 // line written, zero ticks in 12 min, trigger file ignored). First tick now
@@ -43,6 +48,9 @@ static NSString *const kLogPath = @"/var/mobile/Documents/NinebotAutoCast/tweak.
 static NSString *const kTrigger = @"/var/mobile/Documents/NinebotAutoCast/trigger";
 static NSString *const kAmbig   = @"/var/mobile/Documents/NinebotAutoCast/include-ambiguous";
 static NSString *const kDisable = @"/var/mobile/Documents/NinebotAutoCast/disable";
+static NSString *const kSsid    = @"/var/mobile/Documents/NinebotAutoCast/ssid";
+
+#define DEFAULT_SSID "DIRECT-9c4hZd233"
 
 // rotation: trim to last 128 KB once past 256 KB
 static const unsigned long long kLogMaxBytes = 256 * 1024;
@@ -303,6 +311,31 @@ static NSString *dashboardWiFiKey(void) {
     return result;
 }
 
+static NSString *desiredSSIDName(void) {
+    NSString *want = [NSString stringWithContentsOfFile:kSsid
+                                               encoding:NSUTF8StringEncoding
+                                                  error:nil];
+    if (want) {
+        want = [want stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if (want.length == 0) want = @DEFAULT_SSID;
+    return want;
+}
+
+// Primary rule: connected to the exact dashboard SSID.
+// Secondary rules: legacy Ninebot IP subnets (see dashboardWiFiKey).
+static NSString *targetNetworkKey(void) {
+    NSString *ssid = currentSSID();
+    if (ssid.length &&
+        [ssid caseInsensitiveCompare:desiredSSIDName()] == NSOrderedSame) {
+        return [@"ssid:" stringByAppendingString:ssid];
+    }
+    NSString *ipKey = dashboardWiFiKey();
+    if (ipKey) return [@"ip:" stringByAppendingString:ipKey];
+    return nil;
+}
+
 // -------------------------------------------------------------------- tick --
 
 static void runAttempt(NSString *reason) {
@@ -339,7 +372,7 @@ static void doTick(void) {
             return;
         }
 
-        NSString *key = dashboardWiFiKey();
+        NSString *key = targetNetworkKey();
         if (!key) {
             if (gLatchedKey) {
                 aclog(@"left dashboard Wi-Fi, latch re-armed");
@@ -411,7 +444,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.3 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.4 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
