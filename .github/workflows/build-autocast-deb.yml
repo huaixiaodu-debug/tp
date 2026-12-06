@@ -70,8 +70,8 @@ jobs:
       - name: Verify and stage artifacts
         run: |
           set -e
-          deb_d=$(find packages -name 'com.ninebot.autocast_*.deb' -type f | head -1)
-          deb_t=$(find packages -name 'com.ninebot.autocast.tweak_*.deb' -type f | head -1)
+          deb_d=$(find . -name 'com.ninebot.autocast_*.deb' -type f | head -1)
+          deb_t=$(find . -name 'com.ninebot.autocast.tweak_*.deb' -type f | head -1)
           test -n "$deb_d" || { echo "daemon deb missing" >&2; exit 1; }
           test -n "$deb_t" || { echo "tweak deb missing" >&2; exit 1; }
           echo "Built daemon: $deb_d"
