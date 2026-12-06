@@ -66,10 +66,10 @@ jobs:
           set -o pipefail
           for sub in daemon tweak; do
             echo "=== building $sub ==="
-            make -C "$sub" ARCHS=arm64 clean 2>&1 | tee build-$sub.log
-            if ! make -C "$sub" -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-$sub.log; then
+            make -C "$sub" ARCHS="arm64e arm64" clean 2>&1 | tee build-$sub.log
+            if ! make -C "$sub" -j"$(sysctl -n hw.ncpu)" ARCHS="arm64e arm64" FINALPACKAGE=1 package 2>&1 | tee -a build-$sub.log; then
               echo "=== retrying $sub verbose ==="
-              make -C "$sub" THEOS_VERBOSE=1 ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a "build-$sub-verbose.log"
+              make -C "$sub" THEOS_VERBOSE=1 ARCHS="arm64e arm64" FINALPACKAGE=1 package 2>&1 | tee -a "build-$sub-verbose.log"
               exit 1
             fi
           done
