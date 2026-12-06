@@ -1,5 +1,5 @@
-// Ninebot AutoCast Tweak v2.0.5
-// v2.0.5: auto-unlock. When the trigger fires while the device is locked,
+// Ninebot AutoCast Tweak v2.0.6
+// v2.0.6: auto-unlock. When the trigger fires while the device is locked,
 // wake the display (IOKit display assertion) and drive SBLockScreenManager's
 // private unlock selectors from inside SpringBoard itself, then launch.
 // First unlock attempt also DUMPS every unlock/passcode related method the
@@ -47,8 +47,9 @@
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
-// private, undecorated in the SDK (.x compiles as ObjC, no extern "C")
-extern CFDictionaryRef CGSessionCopyCurrentDictionary(void);
+// CGSessionCopyCurrentDictionary is private: not in any SDK tbd, so it must
+// be resolved at runtime via dlopen/dlsym (direct linkage fails at ld).
+typedef CFDictionaryRef (*cgs_copy_session_fn)(void);
 
 #define BASE_BUNDLE_ID "com.zyfzsi.ninebotdash"
 #define SBS_PATH "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices"
@@ -222,8 +223,22 @@ static NSString *resolvedBundleID(void) {
 
 // ------------------------------------------------------------ lock/unlock --
 
+static cgs_copy_session_fn cgsSessionFn(void) {
+    static cgs_copy_session_fn fn = NULL;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        void *h = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+        if (h) fn = (cgs_copy_session_fn)dlsym(h, "CGSessionCopyCurrentDictionary");
+        if (!fn) aclog(@"lock-state: CGSessionCopyCurrentDictionary symbol NOT resolved");
+    }
+    return fn;
+}
+
 static BOOL screenIsLocked(void) {
-    CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+    cgs_copy_session_fn fn = cgsSessionFn();
+    if (!fn) return NO;
+    CFDictionaryRef d = fn();
     if (!d) return NO;
     BOOL locked = NO;
     CFTypeRef v = CFDictionaryGetValue(d, CFSTR("CGSSessionScreenIsLocked"));
@@ -600,7 +615,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.5 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.6 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
