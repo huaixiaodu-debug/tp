@@ -67,19 +67,24 @@ jobs:
           for sub in daemon tweak; do
             echo "=== building $sub ==="
             make -C "$sub" ARCHS=arm64 clean 2>&1 | tee build-$sub.log
-            make -C "$sub" -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-$sub.log
-            cat build-$sub.log >> build-autocast.log
+            if ! make -C "$sub" -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-$sub.log; then
+              echo "=== retrying $sub verbose ==="
+              make -C "$sub" THEOS_VERBOSE=1 ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a "build-$sub-verbose.log"
+              exit 1
+            fi
           done
 
       - name: Emit build log tail on failure
         if: failure()
         run: |
-          for f in build-daemon.log build-tweak.log; do
+          for f in build-daemon-verbose.log build-tweak-verbose.log build-daemon.log build-tweak.log; do
             [ -f "$f" ] || continue
-            tail -n 12 "$f" | while IFS= read -r line; do
+            echo "---- $f ----"
+            tail -n 18 "$f" | while IFS= read -r line; do
               line=${line//%/}
               printf '::error::%s %s\n' "$f" "$line"
             done
+            break
           done
 
       - name: Verify and stage artifacts
