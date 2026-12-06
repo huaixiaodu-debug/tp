@@ -1,6 +1,6 @@
 Package: com.ninebot.autocast
 Name: Ninebot AutoCast
-Version: 1.1.0
+Version: 1.2.0
 Architecture: iphoneos-arm
 Description: Auto-launch NinebotDash when the dashboard Wi-Fi network is detected. Hands-free casting on Relaxin/rootless/rootful jailbreaks. No tweak injection required.
 Maintainer: WorkBuddy
