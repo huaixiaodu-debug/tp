@@ -59,7 +59,7 @@ jobs:
 
       - name: Prepare DEBI scripts
         run: |
-          chmod +x layout/DEBI/postinst layout/DEBI/prerm
+          chmod +x daemon/layout/DEBI/postinst daemon/layout/DEBI/prerm
 
       - name: Build debs (daemon + tweak subprojects)
         run: |
