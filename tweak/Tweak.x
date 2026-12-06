@@ -47,8 +47,8 @@
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
-// private, undecorated in the SDK
-extern "C" CFDictionaryRef CGSessionCopyCurrentDictionary(void);
+// private, undecorated in the SDK (.x compiles as ObjC, no extern "C")
+extern CFDictionaryRef CGSessionCopyCurrentDictionary(void);
 
 #define BASE_BUNDLE_ID "com.zyfzsi.ninebotdash"
 #define SBS_PATH "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices"
