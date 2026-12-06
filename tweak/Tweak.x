@@ -1,21 +1,21 @@
-// Ninebot AutoCast Tweak v2.0.2
-// v2.0.2: GCD dispatch timer replaced with a plain detached pthread loop —
+// Ninebot AutoCast Tweak v2.0.3
+// v2.0.2: GCD dispatch timer replaced with a plain detached pthread loop -
 // the v2.0.1 GCD timer demonstrably never fired inside SpringBoard (loaded
 // line written, zero ticks in 12 min, trigger file ignored). First tick now
 // logs unconditionally so worker liveness is never ambiguous.
 // ---------------------------------------------------------------------------
 // Injected into SpringBoard itself. Everything the old daemon did, but:
 //   * launch is SpringBoard launching its own app (SBSLaunchApplication-
-//     WithIdentifier called in-process) — no external-daemon entitlement
+//     WithIdentifier called in-process) - no external-daemon entitlement
 //     problems, no launchd load uncertainty on roothide;
-//   * logs go to /var/mobile/Documents/NinebotAutoCast/tweak.log — plain
+//   * logs go to /var/mobile/Documents/NinebotAutoCast/tweak.log - plain
 //     mobile-user files, readable by Filza with NO root and immune to the
 //     roothide /var/log remap that hid the daemon's log;
 //   * if injection works at all the log file appears within 2 seconds of
-//     SpringBoard start — the file's existence IS the health check.
+//     SpringBoard start - the file's existence IS the health check.
 //
 // Manual test WITHOUT the bike: create an empty file named "trigger" in
-// /var/mobile/Documents/NinebotAutoCast/ with Filza → forces one full
+// /var/mobile/Documents/NinebotAutoCast/ with Filza -> forces one full
 // discover+launch attempt and logs the return codes.
 //
 // Options (all are just files in the same folder, content ignored):
@@ -308,7 +308,7 @@ static NSString *dashboardWiFiKey(void) {
 static void runAttempt(NSString *reason) {
     NSString *bid = resolvedBundleID();
     if (!bid) {
-        aclog(@"attempt(%@): no dashboard app found — check 'discovery:' lines above; log SSIDs seen on this device", reason);
+        aclog(@"attempt(%@): no dashboard app found - check 'discovery:' lines above; log SSIDs seen on this device", reason);
         return;
     }
     (void)tryLaunch(bid, reason);
@@ -318,11 +318,11 @@ static void doTick(void) {
     @autoreleasepool {
         gTickCount++;
         if (gTickCount == 1) {
-            aclog(@"tick #1 fired — worker thread alive; en0=%@", en0IPv4List());
+            aclog(@"tick #1 fired - worker thread alive; en0=%@", en0IPv4List());
         }
         if (gDisabled) {
             gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-            if (!gDisabled) aclog(@"'disable' file removed — re-enabled");
+            if (!gDisabled) aclog(@"'disable' file removed - re-enabled");
             return;
         }
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
@@ -331,7 +331,7 @@ static void doTick(void) {
         BOOL triggerNow = [fm fileExistsAtPath:kTrigger];
         if (triggerNow) {
             [fm removeItemAtPath:kTrigger error:nil];
-            aclog(@"trigger file detected — forcing launch attempt");
+            aclog(@"trigger file detected - forcing launch attempt");
             NSString *ssid = currentSSID();
             aclog(@"manual trigger: en0=%@, ssid=%@", en0IPv4List(), ssid ?: @"<unavailable>");
             gCachedBundleID = nil;
@@ -394,7 +394,7 @@ static void *acWorker(void *arg) {
             @try {
                 doTick();
             } @catch (NSException *e) {
-                aclog(@"tick exception: %@ — %@", e.name, e.reason);
+                aclog(@"tick exception: %@ - %@", e.name, e.reason);
             }
         }
         sleep(2);
@@ -411,7 +411,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.2 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.3 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
