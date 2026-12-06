@@ -61,11 +61,26 @@ jobs:
         run: |
           chmod +x daemon/layout/DEBI/postinst daemon/layout/DEBI/prerm
 
-      - name: Build debs (daemon + tweak subprojects)
+      - name: Build debs (daemon + tweak)
         run: |
           set -o pipefail
-          make ARCHS=arm64 clean 2>&1 | tee build-autocast.log
-          make -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-autocast.log
+          for sub in daemon tweak; do
+            echo "=== building $sub ==="
+            make -C "$sub" ARCHS=arm64 clean 2>&1 | tee build-$sub.log
+            make -C "$sub" -j"$(sysctl -n hw.ncpu)" ARCHS=arm64 FINALPACKAGE=1 package 2>&1 | tee -a build-$sub.log
+            cat build-$sub.log >> build-autocast.log
+          done
+
+      - name: Emit build log tail on failure
+        if: failure()
+        run: |
+          for f in build-daemon.log build-tweak.log; do
+            [ -f "$f" ] || continue
+            tail -n 12 "$f" | while IFS= read -r line; do
+              line=${line//%/}
+              printf '::error::%s %s\n' "$f" "$line"
+            done
+          done
 
       - name: Verify and stage artifacts
         run: |
