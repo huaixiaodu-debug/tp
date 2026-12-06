@@ -1,4 +1,10 @@
-// Ninebot AutoCast Tweak v2.0.4
+// Ninebot AutoCast Tweak v2.0.5
+// v2.0.5: auto-unlock. When the trigger fires while the device is locked,
+// wake the display (IOKit display assertion) and drive SBLockScreenManager's
+// private unlock selectors from inside SpringBoard itself, then launch.
+// First unlock attempt also DUMPS every unlock/passcode related method the
+// manager responds to, so a failed build can be retargeted precisely from
+// the log alone. Disable with an empty 'no-unlock' file in the same folder.
 // v2.0.4: primary trigger = exact SSID match (default DIRECT-9c4hZd233, the
 // user's dashboard AP at 192.168.1.1 - a subnet too common for IP matching).
 // Put any other hotspot name into a file named 'ssid' (same folder) to retarget.
@@ -26,6 +32,7 @@
 // Options (all are just files in the same folder, content ignored):
 //   include-ambiguous  also match 192.168.1.x / 192.168.0.x subnets
 //   disable            stop doing anything (still logs one line per load)
+//   no-unlock          never auto-unlock a locked screen before launching
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -37,6 +44,11 @@
 #import <unistd.h>
 #import <pthread.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
+#import <IOKit/IOKitLib.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+
+// private, undecorated in the SDK
+extern "C" CFDictionaryRef CGSessionCopyCurrentDictionary(void);
 
 #define BASE_BUNDLE_ID "com.zyfzsi.ninebotdash"
 #define SBS_PATH "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices"
@@ -49,6 +61,7 @@ static NSString *const kTrigger = @"/var/mobile/Documents/NinebotAutoCast/trigge
 static NSString *const kAmbig   = @"/var/mobile/Documents/NinebotAutoCast/include-ambiguous";
 static NSString *const kDisable = @"/var/mobile/Documents/NinebotAutoCast/disable";
 static NSString *const kSsid    = @"/var/mobile/Documents/NinebotAutoCast/ssid";
+static NSString *const kNoUnlock = @"/var/mobile/Documents/NinebotAutoCast/no-unlock";
 
 #define DEFAULT_SSID "DIRECT-9c4hZd233"
 
@@ -105,6 +118,7 @@ static CFAbsoluteTime gLastEn0Report = 0;
 static CFAbsoluteTime gLastHeartbeat = 0;
 static BOOL gIncludeAmbiguous = NO;
 static BOOL gDisabled = NO;
+static BOOL gNoAutoUnlock = NO;
 static int gTickCount = 0;
 
 // ---------------------------------------------------------------- discovery --
@@ -206,6 +220,135 @@ static NSString *resolvedBundleID(void) {
     return best;
 }
 
+// ------------------------------------------------------------ lock/unlock --
+
+static BOOL screenIsLocked(void) {
+    CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+    if (!d) return NO;
+    BOOL locked = NO;
+    CFTypeRef v = CFDictionaryGetValue(d, CFSTR("CGSSessionScreenIsLocked"));
+    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
+        int n = 0;
+        CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+        locked = (n != 0);
+    }
+    CFRelease(d);
+    return locked;
+}
+
+// Acquiring a display-power assertion forces the screen to come on.
+static void wakeDisplay(int holdMs) {
+    IOPMAssertionID aid = 0;
+    IOReturn r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
+                                             kIOPMAssertionLevelOn,
+                                             CFSTR("NinebotAutoCast"), &aid);
+    aclog(@"wake: display assertion rc=%d", (int)r);
+    usleep((useconds_t)(holdMs * 1000));
+    if (r == kIOReturnSuccess && aid) IOPMAssertionRelease(aid);
+}
+
+static NSArray<NSString *> *methodsContaining(id obj, NSString *needle) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    @try {
+        Class c = object_getClass(obj);
+        while (c && c != [NSObject class]) {
+            unsigned n = 0;
+            Method *ms = class_copyMethodList(c, &n);
+            for (unsigned i = 0; i < n; i++) {
+                NSString *sn = NSStringFromSelector(method_getName(ms[i]));
+                if ([sn rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                    [out addObject:[NSString stringWithFormat:@"%@#%@", NSStringFromClass(c), sn]];
+                }
+            }
+            free(ms);
+            c = class_getSuperclass(c);
+        }
+    } @catch (NSException *e) {
+        [out addObject:[NSString stringWithFormat:@"<exception %@>", e.name]];
+    }
+    return out;
+}
+
+static BOOL tryAutoUnlock(void) {
+    Class cls = NSClassFromString(@"SBLockScreenManager");
+    if (!cls) {
+        aclog(@"unlock: SBLockScreenManager class NOT FOUND");
+        return NO;
+    }
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if (![cls respondsToSelector:sharedSel]) sharedSel = NSSelectorFromString(@"sharedInstanceAndResetAutoLock");
+    if (![cls respondsToSelector:sharedSel]) {
+        aclog(@"unlock: no sharedInstance selector on SBLockScreenManager");
+        return NO;
+    }
+    id mgr = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+    if (!mgr) {
+        aclog(@"unlock: manager instance is nil");
+        return NO;
+    }
+    aclog(@"unlock: manager = %@", NSStringFromClass(object_getClass(mgr)));
+
+    // One-time capability dump so a missed selector can be targeted next build.
+    static BOOL dumped = NO;
+    if (!dumped) {
+        dumped = YES;
+        aclog(@"unlock: methods*lock: [%@]",
+              [methodsContaining(mgr, @"lock") componentsJoinedByString:@" | "]);
+        aclog(@"unlock: methods*passcode: [%@]",
+              [methodsContaining(mgr, @"passcode") componentsJoinedByString:@" | "]);
+        aclog(@"unlock: methods*dismiss: [%@]",
+              [methodsContaining(mgr, @"dismiss") componentsJoinedByString:@" | "]);
+    }
+
+    void (*send0)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
+    void (*send1)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+
+    NSArray<NSString *> *zeroArg = @[
+        @"attemptUnlock", @"_attemptUnlock", @"_unlockUIAndKeepBanners",
+        @"_unlock", @"_unlockAndKeepBanners", @"dismissAndUnlock",
+    ];
+    for (NSString *sn in zeroArg) {
+        SEL s = NSSelectorFromString(sn);
+        if ([mgr respondsToSelector:s]) {
+            @try {
+                send0(mgr, s);
+                aclog(@"unlock: sent %@ (zero-arg)", sn);
+            } @catch (NSException *e) {
+                aclog(@"unlock: %@ threw %@", sn, e.name);
+            }
+            if (!screenIsLocked()) return YES;
+        }
+    }
+    NSArray<NSString *> *reasonArg = @[
+        @"attemptUnlockWithReason:", @"_attemptUnlockWithReason:",
+    ];
+    for (NSString *sn in reasonArg) {
+        SEL s = NSSelectorFromString(sn);
+        if ([mgr respondsToSelector:s]) {
+            @try {
+                send1(mgr, s, @"NinebotAutoCast");
+                aclog(@"unlock: sent %@ (reason arg)", sn);
+            } @catch (NSException *e) {
+                aclog(@"unlock: %@ threw %@", sn, e.name);
+            }
+            if (!screenIsLocked()) return YES;
+        }
+    }
+    SEL compSel = NSSelectorFromString(@"attemptUnlockWithReason:completion:");
+    if ([mgr respondsToSelector:compSel]) {
+        void (*send2)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+        @try {
+            send2(mgr, compSel, @"NinebotAutoCast", nil);
+            aclog(@"unlock: sent attemptUnlockWithReason:completion:");
+        } @catch (NSException *e) {
+            aclog(@"unlock: completion variant threw %@", e.name);
+        }
+        // completion is async - give it a beat, checked by caller too
+        usleep(700000);
+    }
+    return !screenIsLocked();
+}
+
 // ---------------------------------------------------------------- launching --
 
 static BOOL launchViaSBS(NSString *bundleID, int *sbsCode) {
@@ -237,6 +380,18 @@ static int launchViaLSWorkspace(NSString *bundleID) {
 }
 
 static BOOL tryLaunch(NSString *bid, NSString *reason) {
+    if (!gNoAutoUnlock && screenIsLocked()) {
+        aclog(@"device locked - auto-unlock engaged (%@)", reason);
+        wakeDisplay(700);
+        BOOL unlocked = tryAutoUnlock();
+        if (!unlocked) {
+            usleep(800000);
+            unlocked = !screenIsLocked();
+        }
+        aclog(@"auto-unlock result: %@ (%@)",
+              unlocked ? @"UNLOCKED" : @"STILL LOCKED", reason);
+        usleep(400000); // let the homescreen settle before foregrounding
+    }
     int sbsCode = -999;
     BOOL ok = launchViaSBS(bid, &sbsCode);
     if (ok) {
@@ -359,6 +514,7 @@ static void doTick(void) {
             return;
         }
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
+        gNoAutoUnlock = [[NSFileManager defaultManager] fileExistsAtPath:kNoUnlock];
 
         NSFileManager *fm = [NSFileManager defaultManager];
         BOOL triggerNow = [fm fileExistsAtPath:kTrigger];
@@ -444,7 +600,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.4 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.5 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
