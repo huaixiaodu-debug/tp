@@ -1,10 +1,22 @@
-// Ninebot AutoCast Tweak v2.2.0
-// v2.2.0: DIAGNOSTIC build. Field fact: the old working setup streamed to the dash
-// with phone LOCKED and phone UI never shown - so background streaming is
-// the real target. New probes: (1) proc-probe = is the app process alive
-// after a behind-the-lock launch attempt (running/suspended), or refused;
-// (2) bg-modes = target app UIBackgroundModes manifest (can iOS wake it at
-// all without UI). Unlock logic unchanged from v2.1.0 crash-proof rules.
+// Ninebot AutoCast Tweak v2.3.0
+// v2.3.0: CAST-AFTER-UNLOCK mode (user request: no foreground popup, no lock
+// screen games). Default behaviour: while LOCKED do nothing at all (every
+// risky unlock path is now dormant, only reachable via 'try-unlock' option
+// file). The instant the device is unlocked AND the dashboard Wi-Fi is up:
+//   1) if the app process is already alive -> do nothing (in-app auto-cast
+//      takes over; no foreground switch at all),
+//   2) else try BACKGROUND launches via BSSystemService /
+//      _launchApplicationWithIdentifier:suspended: (no UI), proving the
+//      process spawned with proc-probe,
+//   3) only if every background path fails fall back to the old foreground
+//      launch (logged explicitly so field logs can tell paths apart).
+// The tweak now ALSO injects into NinebotDash itself: app-side diagnostics
+// log the app version, applicationState at launch, the delegate's cast-
+// related selector names, and UserDefaults entries matching
+// auto/cast/wifi/blue - which directly shows whether the in-app
+// "detect dashboard Wi-Fi -> auto cast" toggle is ON or OFF.
+// v2.2.0: DIAGNOSTIC build. proc-probe (process alive?) + bg-modes (target
+// app UIBackgroundModes manifest) probes kept and reused here.
 // v2.1.0: run-209 field log ended MID-SWEEP at "invoked attemptUnlockWithPasscode:"
 // - that call (nil passcode) killed SpringBoard, which is why nothing launched
 // at all afterwards. Hard bans: any selector containing "passcode" (case
@@ -44,7 +56,11 @@
 //   strict-subnet      do NOT match 192.168.1.x (default ON)
 //   include-ambiguous  also match 192.168.0.x
 //   disable            stop doing anything (still logs one line per load)
-//   no-unlock          never auto-unlock a locked screen before launching
+//   try-unlock         v2.3.0 DORMANT by default: re-enable the old aggressive
+//                      auto-unlock sweep (use only if you really want the
+//                      lock screen attacked; risky)
+//   foreground         skip the background-launch attempts, always use the
+//                      normal foreground launch
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -81,7 +97,8 @@ static NSString *const kAmbig   = @"/var/mobile/Documents/NinebotAutoCast/includ
 static NSString *const kStrict  = @"/var/mobile/Documents/NinebotAutoCast/strict-subnet";
 static NSString *const kDisable = @"/var/mobile/Documents/NinebotAutoCast/disable";
 static NSString *const kSsid    = @"/var/mobile/Documents/NinebotAutoCast/ssid";
-static NSString *const kNoUnlock = @"/var/mobile/Documents/NinebotAutoCast/no-unlock";
+static NSString *const kTryUnlock = @"/var/mobile/Documents/NinebotAutoCast/try-unlock";
+static NSString *const kForeground = @"/var/mobile/Documents/NinebotAutoCast/foreground";
 
 #define DEFAULT_SSID "DIRECT-9c4hZd233"
 
@@ -136,7 +153,9 @@ static CFAbsoluteTime gLastHeartbeat = 0;
 static BOOL gIncludeAmbiguous = NO;
 static BOOL gStrictSubnet = NO;
 static BOOL gDisabled = NO;
-static BOOL gNoAutoUnlock = NO;
+static BOOL gTryUnlock = NO;       // v2.3.0: aggressive unlock now opt-IN only
+static BOOL gForegroundOnly = NO;  // v2.3.0: skip background-launch attempts
+static BOOL gLockWaitLogged = NO;  // log the "waiting for unlock" line once per episode
 // v2.1.0: once an auto-unlock round fails for a given network key, stop
 // banging on the lock screen (each round can flash passcode UI and, before
 // the ban, crashed SpringBoard). Instead we just keep retrying the LAUNCH
@@ -625,11 +644,11 @@ static int launchViaLSWorkspace(NSString *bundleID) {
 //   Q2 does the app declare background modes (bluetooth-central etc.) that
 //      would let iOS wake it without any UI at all?
 
-static void probeTargetProcess(NSString *bid) {
+static BOOL procAliveFor(NSString *bid, pid_t *outPid, int *outPstat) {
     int n = proc_listallpids(NULL, 0);
-    if (n <= 0) { aclog(@"proc-probe: listallpids rc=%d", n); return; }
+    if (n <= 0) return NO;
     pid_t *pids = calloc((size_t)n, sizeof(pid_t));
-    if (!pids) return;
+    if (!pids) return NO;
     n = proc_listallpids(pids, n * (int)sizeof(pid_t));
     char path[4096];
     BOOL found = NO;
@@ -643,12 +662,174 @@ static void probeTargetProcess(NSString *bid) {
             int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i] };
             if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len > 0)
                 st = (int)kp.kp_proc.p_stat; // BSD: 1=SIDL 2=SRUN 3=SSLEEP 4=SSTOP 5=SZOMB
-            aclog(@"proc-probe: FOUND pid=%d pstat=%d path=%s", pids[i], st, path);
+            if (outPid) *outPid = pids[i];
+            if (outPstat) *outPstat = st;
             found = YES;
+            break;
         }
     }
     free(pids);
-    if (!found) aclog(@"proc-probe: target app process NOT running (iOS refused the launch behind lock)");
+    return found;
+}
+
+static void probeTargetProcess(NSString *bid) {
+    pid_t pid = 0; int st = -1;
+    if (procAliveFor(bid, &pid, &st))
+        aclog(@"proc-probe: FOUND pid=%d pstat=%d", pid, st);
+    else
+        aclog(@"proc-probe: target app process NOT running");
+}
+
+// ------------------------------------------------- v2.3.0 background launch --
+// Launch WITHOUT foregrounding: the app should run its launch sequence in the
+// background (didFinishLaunching etc.) while its scene never appears. Which
+// private API survived into iOS 16 is decided at runtime; we dump the BSS
+// method map once and try candidates in least-intrusive order, then prove
+// with procAliveFor whether a process actually spawned.
+
+static id bsSystemService(void) {
+    static id svc = nil;
+    static BOOL tried = NO;
+    if (tried) return svc;
+    tried = YES;
+    dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+    Class cls = NSClassFromString(@"BSSystemService");
+    if (!cls) {
+        aclog(@"bg-launch: BSSystemService class missing");
+        return nil;
+    }
+    SEL sh = sel_registerName("sharedService");
+    if (![cls respondsToSelector:sh]) {
+        aclog(@"bg-launch: BSSystemService has no +sharedService");
+        return nil;
+    }
+    svc = ((id (*)(id, SEL))objc_msgSend)(cls, sh);
+    return svc;
+}
+
+// Returns YES when some background-launch selector existed and was invoked.
+// Does NOT prove the app came up - caller verifies with procAliveFor.
+static BOOL tryBackgroundLaunch(NSString *bid) {
+    __block BOOL invoked = NO;
+    acMainCall(^id{
+        @try {
+            id svc = bsSystemService();
+            static BOOL dumped = NO;
+            if (!dumped && svc) {
+                dumped = YES;
+                aclog(@"bg-launch: BSS launch methods: [%@]",
+                      [methodsContaining(svc, @"launch") componentsJoinedByString:@" | "]);
+            }
+            if (svc) {
+                SEL s1 = sel_registerName("launchApplicationWithIdentifier:options:suspended:");
+                if ([svc respondsToSelector:s1]) {
+                    unsigned opts = 0;
+                    BOOL susp = YES;
+                    ((void (*)(id, SEL, id, unsigned, BOOL))objc_msgSend)(svc, s1, bid, opts, susp);
+                    aclog(@"bg-launch: invoked BSS …Identifier:options:suspended: (YES) on %@", bid);
+                    invoked = YES;
+                } else {
+                    SEL s2 = sel_registerName("launchApplicationWithIdentifier:options:");
+                    if ([svc respondsToSelector:s2]) {
+                        unsigned opts = 0;
+                        ((void (*)(id, SEL, id, unsigned))objc_msgSend)(svc, s2, bid, opts);
+                        aclog(@"bg-launch: invoked BSS …Identifier:options: on %@", bid);
+                        invoked = YES;
+                    }
+                }
+            }
+            if (!invoked) {
+                id app = ((id (*)(id, SEL))objc_msgSend)(
+                    NSClassFromString(@"UIApplication"), sel_registerName("sharedApplication"));
+                SEL s3 = sel_registerName("_launchApplicationWithIdentifier:suspended:");
+                if (app && [app respondsToSelector:s3]) {
+                    BOOL susp = YES;
+                    ((void (*)(id, SEL, id, BOOL))objc_msgSend)(app, s3, bid, susp);
+                    aclog(@"bg-launch: invoked UIApplication _launchApplicationWithIdentifier:suspended:");
+                    invoked = YES;
+                }
+            }
+            if (!invoked) aclog(@"bg-launch: NO background-launch selector available on this iOS");
+        } @catch (NSException *e) {
+            aclog(@"bg-launch exception: %@", e.name);
+        }
+        return nil;
+    });
+    return invoked;
+}
+
+// ------------------------------------------------------ v2.3.0 app-side ------
+// Injected INTO NinebotDash (plist filter). Pure read-only diagnostics that
+// answer the two remaining unknowns:
+//   A) did the app come up in the BACKGROUND (applicationState) at all?
+//   B) is the in-app "detect dashboard Wi-Fi -> auto cast" toggle ON?
+//      -> dump UserDefaults keys matching auto/cast/wifi/blue/bt
+//   C) which delegate selectors implement casting (for a future auto-start).
+
+static BOOL inTargetApp(void) {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    return bid && scoreBundleID(bid) != NSNotFound;
+}
+
+static void appSideDiagnostics(void) {
+    @autoreleasepool {
+        @try {
+            NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+            aclog(@"app-side: NinebotDash %@ loaded, bundle=%@",
+                  ver ?: @"?", [[NSBundle mainBundle] bundleIdentifier]);
+
+            Class ua = NSClassFromString(@"UIApplication");
+            id app = ua ? ((id (*)(id, SEL))objc_msgSend)(ua, sel_registerName("sharedApplication")) : nil;
+            NSInteger state = -1;
+            if (app && [app respondsToSelector:@selector(applicationState)])
+                state = ((NSInteger (*)(id, SEL))objc_msgSend)(app, sel_registerName("applicationState"));
+            // 0=active 1=inactive 2=background
+            aclog(@"app-side: applicationState=%ld %@", (long)state,
+                  state == 2 ? @"(BACKGROUND - tweak bg-launch works!)" :
+                  state == 0 ? @"(ACTIVE - app was foregrounded)" : @"(inactive)");
+
+            // UserDefaults: look for the auto-cast toggle
+            NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
+            NSPredicate *p = [NSPredicate predicateWithBlock:^BOOL(NSString *k, NSDictionary *b) {
+                (void)b;
+                NSString *lk = k.lowercaseString;
+                return ([lk rangeOfString:@"auto"].location != NSNotFound &&
+                        ([lk rangeOfString:@"cast"].location != NSNotFound ||
+                         [lk rangeOfString:@"wifi"].location != NSNotFound ||
+                         [lk rangeOfString:@"connect"].location != NSNotFound)) ||
+                       [lk rangeOfString:@"cast"].location != NSNotFound ||
+                       [lk rangeOfString:@"projection"].location != NSNotFound ||
+                       ([lk rangeOfString:@"blue"].location != NSNotFound &&
+                        [lk rangeOfString:@"start"].location != NSNotFound);
+            }];
+            NSArray *keys = [[d allKeys] filteredArrayUsingPredicate:p];
+            aclog(@"app-side: defaults hits: %@", keys.count ? keys : @"NONE (auto-cast toggle likely never enabled)");
+            int shown = 0;
+            for (NSString *k in keys) {
+                if (shown++ > 40) break;
+                id v = d[k];
+                NSString *vs = [v description] ?: @"(nil)";
+                if (vs.length > 120) vs = [vs substringToIndex:120];
+                aclog(@"  defaults[%@] = %@", k, vs);
+            }
+
+            // delegate cast-related selectors (for v2.3.1 auto-start hook)
+            id delegate = nil;
+            if (app && [app respondsToSelector:@selector(delegate)])
+                delegate = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("delegate"));
+            if (delegate) {
+                aclog(@"app-side: delegate = %@", NSStringFromClass(object_getClass(delegate)));
+            for (NSString *needle in @[ @"cast", @"stream" ]) {
+                    NSArray *ms = methodsContaining(delegate, needle);
+                    if (ms.count)
+                        aclog(@"app-side: delegate<%@>: [%@]", needle,
+                              [ms componentsJoinedByString:@" | "]);
+                }
+            }
+        } @catch (NSException *e) {
+            aclog(@"app-side diagnostics threw %@", e.name);
+        }
+    }
 }
 
 static void logTargetBackgroundModes(NSString *bid) {
@@ -690,20 +871,28 @@ static void logTargetBackgroundModes(NSString *bid) {
     }
 }
 
-// Returns YES only when the launch may be considered DONE (latched).
-// While locked and unlock failed, a nominal "ok" is NOT enough: iOS will not
-// foreground anything behind the lock screen, so we keep retrying instead.
+// v2.3.0 cast-after-unlock. Returns YES only when the episode may be
+// considered DONE (latched). Locked -> wait (unless 'try-unlock' opt-in).
+// Unlocked: already-alive short-circuit, then background launch, then (only
+// on total failure) the old foreground launch.
 static BOOL tryLaunch(NSString *bid, NSString *reason) {
     NSInteger st = lockStateCode();
     BOOL wasLocked = (st == 1);
     if (st < 0) aclog(@"lock-state UNKNOWN - assuming unlocked (%@)", reason);
 
-    BOOL unlockedOk = !wasLocked;
-    BOOL gaveUp = (gUnlockGaveUpKey && [gUnlockGaveUpKey isEqualToString:reason]);
-    if (wasLocked && !gNoAutoUnlock && !gaveUp) {
-        aclog(@"device locked - auto-unlock engaged (%@)", reason);
+    if (wasLocked) {
+        if (!gTryUnlock) {
+            if (!gLockWaitLogged) {
+                aclog(@"cast-after-unlock: locked (%@) - waiting, fires within ~5s of manual unlock", reason);
+                gLockWaitLogged = YES;
+            }
+            return NO;
+        }
+        BOOL gaveUp = (gUnlockGaveUpKey && [gUnlockGaveUpKey isEqualToString:reason]);
+        if (gaveUp) return NO; // silent wait, do not touch the lock screen
+        aclog(@"try-unlock mode: aggressive auto-unlock engaged (%@) - as requested", reason);
         wakeDisplay(900);
-        unlockedOk = tryAutoUnlockOnce();
+        BOOL unlockedOk = tryAutoUnlockOnce();
         if (!unlockedOk) {
             for (int t = 0; t < 10 && !unlockedOk; t++) {
                 usleep(500000);
@@ -711,40 +900,50 @@ static BOOL tryLaunch(NSString *bid, NSString *reason) {
             }
         }
         aclog(@"auto-unlock result: %@", unlockedOk ? @"UNLOCKED" : @"STILL LOCKED");
-        if (unlockedOk) {
-            wakeDisplay(300);
-            usleep(400000); // let homescreen settle
-        } else {
+        if (!unlockedOk) {
             gUnlockGaveUpKey = [reason copy];
-            aclog(@"auto-unlock gave up for %@ - waiting for manual unlock, will launch within 5s of it", reason);
+            aclog(@"auto-unlock gave up for %@ - waiting for manual unlock", reason);
+            return NO;
         }
-    } else if (wasLocked && gNoAutoUnlock) {
-        aclog(@"device locked, auto-unlock disabled (%@)", reason);
-    } else if (wasLocked && gaveUp) {
-        // silent poll - do not touch the lock screen again this episode
+        wakeDisplay(300);
+        usleep(400000); // let homescreen settle
+    }
+    gLockWaitLogged = NO;
+
+    // Already running? Then the in-app auto-cast must take it from here -
+    // launching again would yank the UI to the foreground, exactly what the
+    // user does NOT want.
+    pid_t apid = 0; int apstat = -1;
+    if (procAliveFor(bid, &apid, &apstat)) {
+        aclog(@"app already alive (pid=%d pstat=%d) - skipping launch, relying on in-app auto-cast",
+              apid, apstat);
+        return YES;
+    }
+
+    if (!gForegroundOnly) {
+        if (tryBackgroundLaunch(bid)) {
+            usleep(3000000); // 3s for the process to spawn
+            if (procAliveFor(bid, &apid, &apstat)) {
+                aclog(@"BACKGROUND launch ok: pid=%d pstat=%d (no foreground UI)", apid, apstat);
+                logTargetBackgroundModes(bid);
+                return YES;
+            }
+            aclog(@"background launch invoked but NO process after 3s - falling back");
+        }
     }
 
     int sbsCode = -999;
     BOOL ok = launchViaSBS(bid, &sbsCode);
-    if (ok) aclog(@"launch(%@) via SBS ok: %@", reason, bid);
+    if (ok) aclog(@"FOREGROUND fallback via SBS ok: %@", bid);
     else {
         int lsRes = launchViaLSWorkspace(bid);
-        aclog(@"launch(%@) %@: SBS=%d, LSWorkspace=%d", reason, bid, sbsCode, lsRes);
+        aclog(@"launch %@: SBS=%d, LSWorkspace=%d", bid, sbsCode, lsRes);
         ok = (lsRes == 1);
-        if (ok) aclog(@"launch(%@) via LSWorkspace ok: %@", reason, bid);
-        else aclog(@"BOTH launch paths failed for %@ (SBS=%d LSWorkspace=%d)", bid, sbsCode, lsRes);
+        if (ok) aclog(@"FOREGROUND fallback via LSWorkspace ok: %@", bid);
+        else aclog(@"ALL launch paths failed for %@ (SBS=%d LSWorkspace=%d)", bid, sbsCode, lsRes);
     }
-
-    if (ok && wasLocked && !unlockedOk) {
-        aclog(@"locked: launch reported ok but UI cannot foreground behind lock - will retry");
-        usleep(3000000); // 3s: give the process time to spawn in background
-        probeTargetProcess(bid);
-        logTargetBackgroundModes(bid);
-        return NO;
-    }
-    if (!ok && wasLocked) {
-        logTargetBackgroundModes(bid);
-    }
+    if (ok) usleep(1500000);
+    probeTargetProcess(bid);
     return ok;
 }
 
@@ -853,7 +1052,8 @@ static void doTick(void) {
         }
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gStrictSubnet = [[NSFileManager defaultManager] fileExistsAtPath:kStrict];
-        gNoAutoUnlock = [[NSFileManager defaultManager] fileExistsAtPath:kNoUnlock];
+        gTryUnlock = [[NSFileManager defaultManager] fileExistsAtPath:kTryUnlock];
+        gForegroundOnly = [[NSFileManager defaultManager] fileExistsAtPath:kForeground];
 
         NSFileManager *fm = [NSFileManager defaultManager];
         BOOL triggerNow = [fm fileExistsAtPath:kTrigger];
@@ -870,10 +1070,11 @@ static void doTick(void) {
 
         NSString *key = targetNetworkKey();
         if (!key) {
-            if (gLatchedKey || gUnlockGaveUpKey) {
+            if (gLatchedKey || gUnlockGaveUpKey || gLockWaitLogged) {
                 aclog(@"left dashboard Wi-Fi, latch re-armed");
                 gLatchedKey = nil;
                 gUnlockGaveUpKey = nil;
+                gLockWaitLogged = NO;
                 gNextRetryStamp = 0;
             }
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -910,7 +1111,7 @@ static void doTick(void) {
             gNextRetryStamp = 0;
         } else {
             gCachedBundleID = nil;
-            gNextRetryStamp = now + 5.0;
+            gNextRetryStamp = now + 3.0; // cast-after-unlock: react fast to unlock
         }
     }
 }
@@ -934,6 +1135,16 @@ static void *acWorker(void *arg) {
 
 %ctor {
     @autoreleasepool {
+        if (inTargetApp()) {
+            // App-side: read-only diagnostics only, no worker, no launching.
+            aclog(@"app-side: tweak loaded into NinebotDash pid=%d", getpid());
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                appSideDiagnostics();
+            });
+            return;
+        }
+
         NSError *err = nil;
         [[NSFileManager defaultManager] createDirectoryAtPath:kDir
                                   withIntermediateDirectories:YES
@@ -941,8 +1152,13 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.2.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
-              getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
+        gTryUnlock = [[NSFileManager defaultManager] fileExistsAtPath:kTryUnlock];
+        gForegroundOnly = [[NSFileManager defaultManager] fileExistsAtPath:kForeground];
+        aclog(@"Tweak v2.3.0 loaded into pid=%d uid=%d mode=%@ dir=%@",
+              getpid(), getuid(),
+              gTryUnlock ? @"CAST-AFTER-UNLOCK + try-unlock" :
+              gForegroundOnly ? @"FOREGROUND-ONLY" : @"CAST-AFTER-UNLOCK (bg-launch first)",
+              kDir);
 
         pthread_t th;
         int rc = pthread_create(&th, NULL, acWorker, NULL);
