@@ -1,6 +1,6 @@
 Package: com.ninebot.autocast.tweak
 Name: Ninebot AutoCast Tweak
-Version: 2.0.7
+Version: 2.0.8
 Architecture: iphoneos-arm
 Description: SpringBoard tweak: auto-launch NinebotDash when the dashboard Wi-Fi network is detected. Runs inside SpringBoard so launching is native (no daemon/launchd dependency). Writes an always-visible log to /var/mobile/Documents/NinebotAutoCast/tweak.log (browse with Filza). Drop a file named 'trigger' in the same folder to force a launch test on demand.
 Depends: mobilesubstrate
