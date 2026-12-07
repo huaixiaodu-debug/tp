@@ -325,8 +325,6 @@ static NSInteger lockStateCode(void) {
     return -1;
 }
 
-static BOOL screenIsLocked(void) { return lockStateCode() == 1; }
-
 // Wake the display with a short assertion.
 static void wakeDisplay(int holdMs) {
     IOPMAssertionID aid = 0;
