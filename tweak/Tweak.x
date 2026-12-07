@@ -1,4 +1,11 @@
-// Ninebot AutoCast Tweak v2.0.9
+// Ninebot AutoCast Tweak v2.1.0
+// v2.1.0: run-209 field log ended MID-SWEEP at "invoked attemptUnlockWithPasscode:"
+// - that call (nil passcode) killed SpringBoard, which is why nothing launched
+// at all afterwards. Hard bans: any selector containing "passcode" (case
+// insensitive) or "mesa" is never invoked; sweep prefixes reduced to UI-level
+// unlock entry points only. Also unlock is attempted ONCE per network episode;
+// after a failure we stop touching the lock screen entirely and just retry the
+// launch, which fires within seconds of a manual unlock.
 // v2.0.9: run-208 field log delivered the full iOS16 SBLockScreenManager method
 // map. Real unlock entry points (unlockUIFromSource:withOptions:,
 // _finishUIUnlockFromSource:withOptions:, unlockWithRequest:completion:,
@@ -117,6 +124,11 @@ static BOOL gIncludeAmbiguous = NO;
 static BOOL gStrictSubnet = NO;
 static BOOL gDisabled = NO;
 static BOOL gNoAutoUnlock = NO;
+// v2.1.0: once an auto-unlock round fails for a given network key, stop
+// banging on the lock screen (each round can flash passcode UI and, before
+// the ban, crashed SpringBoard). Instead we just keep retrying the LAUNCH
+// every few seconds, which fires the instant the user unlocks manually.
+static NSString *gUnlockGaveUpKey = nil;
 static int gTickCount = 0;
 
 // --------------------------------------------------------------- main hop --
@@ -427,14 +439,21 @@ static BOOL waitUnlocked(int polls) {
 
 // Sweep every unlock-shaped selector with <=2 args (version-proof backstop).
 static BOOL dynamicUnlockSweep(id mgr, NSSet<NSString *> *alreadyTried) {
+    // v2.1.0: field log proved the old prefix "attemptUnlock" swept
+    // attemptUnlockWithPasscode:, invoked it with a nil passcode and KILLED
+    // SpringBoard (log ends mid-sweep, no respring-safe recovery). Sweep is
+    // now whitelist-only for UI-level selectors; anything passcode/mesa or
+    // request-object shaped is banned outright.
     NSArray<NSString *> *prefixes = @[
-        @"attemptUnlock", @"_attemptUnlock", @"_finishUIUnlock",
+        @"_finishUIUnlock",
         @"unlockUIFromSource", @"startUIUnlockFromSource",
-        @"_unlockUIFromSource", @"unlockWithRequest", @"_unlockWithRequest",
+        @"_unlockUIFromSource",
         @"_transitionToUnlocked", @"lockScreenViewControllerRequestsUnlock",
     ];
     NSSet<NSString *> *blacklist = [NSSet setWithArray:@[
         @"unlockActionBlock", @"setUnlockActionBlock:", // getter/setter
+        @"unlockWithRequest:completion:",               // needs a real object
+        @"_unlockWithRequest:cancelPendingRequests:completion:",
     ]];
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     Class c = object_getClass(mgr);
@@ -450,6 +469,10 @@ static BOOL dynamicUnlockSweep(id mgr, NSSet<NSString *> *alreadyTried) {
             }
             if (!wanted) continue;
             if ([blacklist containsObject:sn]) continue;
+            // hard bans regardless of shape: passcode paths crash SB with a
+            // bogus arg and can burn real passcode attempt counters.
+            if ([sn rangeOfString:@"asscode" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
+            if ([sn rangeOfString:@"mesa" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
             if ([alreadyTried containsObject:sn]) continue;
             NSInteger arity = (NSInteger)method_getNumberOfArguments(ms[i]) - 2;
             if (arity < 0 || arity > 2) continue;
@@ -589,25 +612,29 @@ static BOOL tryLaunch(NSString *bid, NSString *reason) {
     if (st < 0) aclog(@"lock-state UNKNOWN - assuming unlocked (%@)", reason);
 
     BOOL unlockedOk = !wasLocked;
-    if (wasLocked && !gNoAutoUnlock) {
+    BOOL gaveUp = (gUnlockGaveUpKey && [gUnlockGaveUpKey isEqualToString:reason]);
+    if (wasLocked && !gNoAutoUnlock && !gaveUp) {
         aclog(@"device locked - auto-unlock engaged (%@)", reason);
         wakeDisplay(900);
-        for (int round = 0; round < 2 && !unlockedOk; round++) {
-            unlockedOk = tryAutoUnlockOnce();
-            if (!unlockedOk) {
-                for (int t = 0; t < 8 && !unlockedOk; t++) {
-                    usleep(500000);
-                    unlockedOk = (lockStateCode() == 0);
-                }
+        unlockedOk = tryAutoUnlockOnce();
+        if (!unlockedOk) {
+            for (int t = 0; t < 10 && !unlockedOk; t++) {
+                usleep(500000);
+                unlockedOk = (lockStateCode() == 0);
             }
         }
         aclog(@"auto-unlock result: %@", unlockedOk ? @"UNLOCKED" : @"STILL LOCKED");
         if (unlockedOk) {
             wakeDisplay(300);
             usleep(400000); // let homescreen settle
+        } else {
+            gUnlockGaveUpKey = [reason copy];
+            aclog(@"auto-unlock gave up for %@ - waiting for manual unlock, will launch within 5s of it", reason);
         }
     } else if (wasLocked && gNoAutoUnlock) {
         aclog(@"device locked, auto-unlock disabled (%@)", reason);
+    } else if (wasLocked && gaveUp) {
+        // silent poll - do not touch the lock screen again this episode
     }
 
     int sbsCode = -999;
@@ -750,9 +777,10 @@ static void doTick(void) {
 
         NSString *key = targetNetworkKey();
         if (!key) {
-            if (gLatchedKey) {
+            if (gLatchedKey || gUnlockGaveUpKey) {
                 aclog(@"left dashboard Wi-Fi, latch re-armed");
                 gLatchedKey = nil;
+                gUnlockGaveUpKey = nil;
                 gNextRetryStamp = 0;
             }
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -820,7 +848,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.9 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.1.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
