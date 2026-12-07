@@ -1,26 +1,22 @@
-// Ninebot AutoCast Tweak v2.0.8
-// v2.0.8: field log (tweak(1).log) showed the trigger chain WORKS on the real
-// bike (dashboard Wi-Fi matched ip:192.168.1.2, launch via SBS ok) but the app
-// never appeared while the phone was locked. Root cause: on iOS 16 the private
-// export CGSessionCopyCurrentDictionary cannot be dlsym'd from this injection
-// context ("symbol NOT resolved"), so screenIsLocked() silently assumed
-// UNLOCKED and the whole wake+unlock path never ran. SBS reports "ok" but iOS
-// refuses to foreground any app behind the lock screen. Fixes:
-//   1. lock-state now comes primarily from SBLockScreenManager isFullyLocked /
-//      isUILocked (we live inside SpringBoard, the class is always present);
-//      CGSession dlsym is only a fallback;
-//   2. every SBLockScreenManager call is hopped onto the SpringBoard MAIN
-//      thread via a short-timeout dispatch (unlock UI must run on main;
-//      worker only sleeps/polls);
-//   3. unlock attempts retried up to 3 rounds with polling in between;
-//   4. if the device is still locked, a "successful" launch is NOT latched -
-//      it retries every few seconds, so the app appears the moment the user
-//      unlocks manually (graceful degradation when unlock APIs fail).
-// v2.0.7: 192.168.1.x default-ON trigger subnet; LSWorkspace class lookup
-// without dead framework path; dynamic unlock sweep over every unlock-shaped
-// selector the manager actually responds to.
-// v2.0.4: SSID option file (SSID itself unreadable on iOS 16 - kept for
-// future iOS versions). Legacy subnets 192.168.49.x / 192.168.169.x.
+// Ninebot AutoCast Tweak v2.0.9
+// v2.0.9: run-208 field log delivered the full iOS16 SBLockScreenManager method
+// map. Real unlock entry points (unlockUIFromSource:withOptions:,
+// _finishUIUnlockFromSource:withOptions:, unlockWithRequest:completion:,
+// startUIUnlockFromSource:withOptions:) were MISSED by the v2.0.8 sweep
+// (prefix/arity filter too narrow). Also post-auth callbacks
+// (coverSheetViewControllerHandleUnlockAttemptSucceeded:,
+// biometricAuthenticationCoordinator:requestsUnlockWithIntent:) may drive the
+// unlock flow by impersonating a completed authentication. v2.0.9 calls every
+// one of those with NSInvocation driven by the method's actual type encoding
+// (source ints get 4, object args get nil/options dicts, BOOL args get YES).
+// False-success reporting fixed: a selector is credited only when it was
+// actually invoked; unlock happening between attempts is logged as external.
+// Retry-until-unlocked fallback confirmed working in the field (launch lands
+// within seconds once the user unlocks by hand).
+// v2.0.8: lock-state via SBLockScreenManager (CGSession export gone on iOS16);
+// all lock-screen calls hopped to the SpringBoard main thread with timeout.
+// v2.0.7: 192.168.1.x default-ON trigger subnet.
+// v2.0.4: SSID option file. Legacy subnets 192.168.49.x / 192.168.169.x.
 // v2.0.2: plain detached pthread loop (GCD timer never fired in SpringBoard
 // ctor context); first tick logs unconditionally.
 // ---------------------------------------------------------------------------
@@ -371,37 +367,76 @@ static NSArray<NSString *> *methodsContaining(id obj, NSString *needle) {
     return out;
 }
 
-// Call one selector on the manager, ON THE MAIN THREAD. arity: 0, 1 (id arg)
-// or 2 (special: _finishUnlockFromSource:withOptions: with (2, nil)).
-static void callOnMgr(id mgr, NSString *sn, NSInteger arity, id arg1) {
+// Invoke a selector on the manager ON THE MAIN THREAD using NSInvocation,
+// filling arguments from the method's real type encoding:
+//   '@' object  -> optsDict for the *options: slot (arg index 3), nil else
+//   'c' bool    -> YES (auth-callback impersonation wants a truthy flag)
+//   'q'/'i'/... -> 4  (the "source:" enum; 4 = a benign unlock source)
+// Returns YES when the selector existed and was invoked (so the caller can
+// honestly attribute an unlock to the right call).
+static BOOL callMgrSel(id mgr, NSString *sn, NSDictionary *optsDict) {
     SEL s = NSSelectorFromString(sn);
-    if (![mgr respondsToSelector:s]) return;
+    if (![mgr respondsToSelector:s]) return NO;
+    __block BOOL invoked = NO;
     acMainCall(^id{
         @try {
-            if (arity == 0) {
-                ((void (*)(id, SEL))objc_msgSend)(mgr, s);
-            } else if (arity == 1) {
-                ((void (*)(id, SEL, id))objc_msgSend)(mgr, s, arg1);
-            } else if (arity == 2) {
-                ((void (*)(id, SEL, long long, id))objc_msgSend)(mgr, s, 2LL, nil);
+            NSMethodSignature *sig = [mgr methodSignatureForSelector:s];
+            NSUInteger n = [sig numberOfArguments]; // self + _cmd + args
+            if (n > 4) return nil;                  // keep to <=2 args
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setTarget:mgr];
+            [inv setSelector:s];
+            for (NSUInteger i = 2; i < n; i++) {
+                const char *t = [sig getArgumentTypeAtIndex:i];
+                if (t[0] == '@') {
+                    id v = (optsDict && i == 3) ? optsDict : nil;
+                    [inv setArgument:&v atIndex:i];
+                } else if (t[0] == 'c') {
+                    char v = 1;
+                    [inv setArgument:&v atIndex:i];
+                } else if (t[0] == 'q' || t[0] == 'Q' || t[0] == 'l' || t[0] == 'L') {
+                    long long v = 4;
+                    [inv setArgument:&v atIndex:i];
+                } else if (t[0] == 'i' || t[0] == 'I') {
+                    int v = 4;
+                    [inv setArgument:&v atIndex:i];
+                } else {
+                    void *z = NULL;
+                    [inv setArgument:&z atIndex:i];
+                }
             }
-            aclog(@"unlock: called %@ (arity %ld)", sn, (long)arity);
+            [inv invoke];
+            invoked = YES;
+            aclog(@"unlock: invoked %@ (args=%lu)", sn, (unsigned long)(n - 2));
         } @catch (NSException *e) {
             aclog(@"unlock: %@ threw %@", sn, e.name);
         }
         return nil;
     });
+    return invoked;
 }
 
-// Enumerate unlock-shaped selectors (fast, off-main safe), then call each on
-// main with a poll in between. Version-proof against iOS selector churn.
-static BOOL dynamicUnlockSweep(id mgr) {
+// Wait up to ~1.2s for the device to leave the locked state.
+static BOOL waitUnlocked(int polls) {
+    for (int t = 0; t < polls; t++) {
+        usleep(300000);
+        if (lockStateCode() != 1) return YES;
+    }
+    return NO;
+}
+
+// Sweep every unlock-shaped selector with <=2 args (version-proof backstop).
+static BOOL dynamicUnlockSweep(id mgr, NSSet<NSString *> *alreadyTried) {
     NSArray<NSString *> *prefixes = @[
-        @"attemptUnlock", @"_attemptUnlock", @"_unlock", @"unlock",
-        @"_transitionToUnlocked", @"_revealBacklightDrawer", @"_finishUnlock",
+        @"attemptUnlock", @"_attemptUnlock", @"_finishUIUnlock",
+        @"unlockUIFromSource", @"startUIUnlockFromSource",
+        @"_unlockUIFromSource", @"unlockWithRequest", @"_unlockWithRequest",
+        @"_transitionToUnlocked", @"lockScreenViewControllerRequestsUnlock",
     ];
+    NSSet<NSString *> *blacklist = [NSSet setWithArray:@[
+        @"unlockActionBlock", @"setUnlockActionBlock:", // getter/setter
+    ]];
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *arities = [NSMutableArray array];
     Class c = object_getClass(mgr);
     while (c && c != [NSObject class]) {
         unsigned n = 0;
@@ -414,28 +449,23 @@ static BOOL dynamicUnlockSweep(id mgr) {
                 if ([sn hasPrefix:p]) { wanted = YES; break; }
             }
             if (!wanted) continue;
-            unsigned argc = method_getNumberOfArguments(ms[i]); // self+_cmd+args
-            NSInteger arity = (NSInteger)argc - 2;
-            if (arity < 0 || arity > 1) continue; // sweep stays <=1 arg; the
+            if ([blacklist containsObject:sn]) continue;
+            if ([alreadyTried containsObject:sn]) continue;
+            NSInteger arity = (NSInteger)method_getNumberOfArguments(ms[i]) - 2;
+            if (arity < 0 || arity > 2) continue;
             if ([candidates containsObject:sn]) continue;
             [candidates addObject:sn];
-            [arities addObject:@(arity)];
         }
         free(ms);
         c = class_getSuperclass(c);
     }
     aclog(@"unlock-sweep: %lu candidates: [%@]",
           (unsigned long)candidates.count, [candidates componentsJoinedByString:@" | "]);
-    for (NSUInteger i = 0; i < candidates.count; i++) {
-        NSString *sn = candidates[i];
-        NSInteger arity = [arities[i] integerValue];
-        callOnMgr(mgr, sn, arity, @"NinebotAutoCast");
-        for (int t = 0; t < 4; t++) {
-            usleep(300000);
-            if (lockStateCode() != 1) {
-                aclog(@"unlock-sweep: %@ UNLOCKED the device", sn);
-                return YES;
-            }
+    for (NSString *sn in candidates) {
+        if (!callMgrSel(mgr, sn, nil)) continue;
+        if (waitUnlocked(4)) {
+            aclog(@"unlock-sweep: %@ UNLOCKED the device", sn);
+            return YES;
         }
     }
     aclog(@"unlock-sweep: %lu candidates tried, still locked", (unsigned long)candidates.count);
@@ -457,56 +487,67 @@ static BOOL tryAutoUnlockOnce(void) {
               [methodsContaining(mgr, @"lock") componentsJoinedByString:@" | "]);
         aclog(@"unlock: methods*passcode: [%@]",
               [methodsContaining(mgr, @"passcode") componentsJoinedByString:@" | "]);
-        aclog(@"unlock: methods*dismiss: [%@]",
-              [methodsContaining(mgr, @"dismiss") componentsJoinedByString:@" | "]);
-        id ps = acMainCall(^id{
-            SEL s = NSSelectorFromString(@"passcodeState");
-            if (![mgr respondsToSelector:s]) return nil;
-            long (*f)(id, SEL) = (long (*)(id, SEL))objc_msgSend;
-            return @(f(mgr, s));
-        });
-        if (ps) aclog(@"unlock: passcodeState=%@ (0=none 1=? 2=enabled - whatever iOS means)", ps);
     }
 
-    // Targeted guesses first (cheap, version-shaped names), then sweep.
+    // Exact iOS16 targets, ordered least -> most invasive. Two families:
+    //  (a) auth-callback impersonation (tell the lock screen an authentication
+    //      just succeeded - what the real Face ID pass calls next),
+    //  (b) real unlock entry points with source/options encodings.
+    NSDictionary *silentOpts = @{@"silent": @YES};
+    NSMutableArray<NSString *> *calledList = [NSMutableArray array];
     NSArray<NSArray *> *attempts = @[
-        @[@"attemptUnlock", @0, NSNull.null],
-        @[@"_attemptUnlock", @0, NSNull.null],
-        @[@"_unlock", @0, NSNull.null],
-        @[@"_unlockUIAndKeepBanners", @0, NSNull.null],
-        @[@"_unlockAndKeepBanners", @0, NSNull.null],
-        @[@"dismissAndUnlock", @0, NSNull.null],
-        @[@"unlockUserInterface", @0, NSNull.null],
-        @[@"attemptUnlockWithReason:", @1, @"NinebotAutoCast"],
-        @[@"_attemptUnlockWithReason:", @1, @"NinebotAutoCast"],
-        @[@"_attemptUnlockWithPasscode:", @1, @""],
-        @[@"_finishUnlockFromSource:withOptions:", @2, NSNull.null],
+        @[@"coverSheetViewControllerHandleUnlockAttemptSucceeded:", NSNull.null],
+        @[@"lockScreenViewControllerRequestsUnlock", NSNull.null],
+        @[@"biometricAuthenticationCoordinator:requestsUnlockWithIntent:", NSNull.null],
+        @[@"attemptUnlockWithMesa", NSNull.null],
+        @[@"unlockUIFromSource:withOptions:", silentOpts],
+        @[@"startUIUnlockFromSource:withOptions:", silentOpts],
+        @[@"_finishUIUnlockFromSource:withOptions:", NSNull.null],
     ];
     for (NSArray *a in attempts) {
-        callOnMgr(mgr, a[0], [a[1] integerValue],
-                  [a[2] isKindOfClass:[NSNull class]] ? nil : a[2]);
-        for (int t = 0; t < 4; t++) {
-            usleep(300000);
-            if (lockStateCode() != 1) {
-                aclog(@"unlock: %@ succeeded", a[0]);
+        NSString *sn = a[0];
+        id opts = [a[1] isKindOfClass:[NSNull class]] ? nil : a[1];
+        if (!callMgrSel(mgr, sn, opts)) continue;
+        [calledList addObject:sn];
+        if (waitUnlocked(4)) {
+            aclog(@"unlock: %@ -> UNLOCKED", sn);
+            return YES;
+        }
+    }
+
+    // unlockWithRequest:completion: only when a request object can be built.
+    id request = acMainCall(^id{
+        Class reqCls = NSClassFromString(@"SBUnlockRequest");
+        if (!reqCls) return nil;
+        @try { return [[reqCls alloc] init]; } @catch (NSException *e) { return nil; }
+    });
+    if (request) {
+        SEL s = NSSelectorFromString(@"unlockWithRequest:completion:");
+        if ([mgr respondsToSelector:s]) {
+            acMainCall(^id{
+                @try {
+                    void (*send2)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+                    send2(mgr, s, request, nil);
+                    aclog(@"unlock: invoked unlockWithRequest:completion:");
+                } @catch (NSException *e) { aclog(@"unlock: unlockWithRequest threw %@", e.name); }
+                return nil;
+            });
+            [calledList addObject:@"unlockWithRequest:completion:"];
+            if (waitUnlocked(5)) {
+                aclog(@"unlock: unlockWithRequest:completion: -> UNLOCKED");
                 return YES;
             }
         }
+    } else {
+        aclog(@"unlock: no SBUnlockRequest class - skipping request-based unlock");
     }
-    SEL compSel = NSSelectorFromString(@"attemptUnlockWithReason:completion:");
-    if ([mgr respondsToSelector:compSel]) {
-        acMainCall(^id{
-            @try {
-                void (*send2)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
-                send2(mgr, compSel, @"NinebotAutoCast", nil);
-                aclog(@"unlock: called attemptUnlockWithReason:completion:");
-            } @catch (NSException *e) { aclog(@"unlock: completion variant threw %@", e.name); }
-            return nil;
-        });
-        usleep(800000);
-        if (lockStateCode() != 1) return YES;
+
+    if (lockStateCode() != 1) {
+        aclog(@"unlock: device unlocked externally during attempts (not credited to any selector)");
+        return YES;
     }
-    return dynamicUnlockSweep(mgr);
+    NSSet<NSString *> *tried = [NSSet setWithArray:calledList];
+    return dynamicUnlockSweep(mgr, tried);
 }
 
 // ---------------------------------------------------------------- launching --
@@ -779,7 +820,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.8 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.9 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
