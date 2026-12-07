@@ -57,7 +57,13 @@
 #import <pthread.h>
 #import <dispatch/dispatch.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
-#import <libproc.h>
+#import <sys/sysctl.h>
+
+// libproc.h is NOT in the iPhoneOS SDK (run-22 compile error). The symbols
+// live in libSystem, so declare just what we call; process state comes from
+// public sysctl(KERN_PROC_PID) instead of proc_pidinfo's private struct.
+extern int proc_listallpids(void *buffer, int buffersize);
+extern int proc_pidpath(int pid, void *buffer, uint32_t size);
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
@@ -631,11 +637,13 @@ static void probeTargetProcess(NSString *bid) {
         if (pids[i] <= 0) continue;
         if (proc_pidpath(pids[i], path, sizeof(path)) <= 0) continue;
         if (!strstr(path, "DockableProcess") && strstr(path, [bid UTF8String])) {
-            struct proc_bsdshortinfo bs;
             int st = -1;
-            if (proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &bs, sizeof(bs)) == sizeof(bs))
-                st = (int)bs.pbi_status; // 1=SSLEEP 2=SRUN 3=SIDL(suspended) 4=SZOMB
-            aclog(@"proc-probe: FOUND pid=%d status=%d path=%s", pids[i], st, path);
+            struct kinfo_proc kp;
+            size_t len = sizeof(kp);
+            int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i] };
+            if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len > 0)
+                st = (int)kp.kp_proc.p_stat; // BSD: 1=SIDL 2=SRUN 3=SSLEEP 4=SSTOP 5=SZOMB
+            aclog(@"proc-probe: FOUND pid=%d pstat=%d path=%s", pids[i], st, path);
             found = YES;
         }
     }
