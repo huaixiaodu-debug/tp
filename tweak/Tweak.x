@@ -1,5 +1,16 @@
-// Ninebot AutoCast Tweak v2.0.6
-// v2.0.6: auto-unlock. When the trigger fires while the device is locked,
+// Ninebot AutoCast Tweak v2.0.7
+// v2.0.7: field data (tweak-3.log) proved SSID is UNREADABLE on iOS 16 from
+// this injection context (every line ssid=<n/a>), so the exact-SSID primary
+// rule never fires. The user's dashboard AP hands out 192.168.1.x (seen as
+// en0=192.168.1.2 for ~50 min with no trigger). Therefore 192.168.1.x is now
+// a DEFAULT-ON trigger subnet (user home Wi-Fi is 192.168.23.x, cellular is
+// 10.x - no overlap). 'strict-subnet' file opts out. Also: LaunchServices
+// fallback channel fixed (old LaunchServices.framework path does not exist
+// on iOS 16 - class lookup now goes straight to the already-loaded class),
+// and auto-unlock gained a dynamic sweep that calls every unlock-named
+// selector the lock-screen manager actually responds to (<=1 object arg),
+// instead of only the hardcoded guesses.
+// v2.0.7: auto-unlock. When the trigger fires while the device is locked,
 // wake the display (IOKit display assertion) and drive SBLockScreenManager's
 // private unlock selectors from inside SpringBoard itself, then launch.
 // First unlock attempt also DUMPS every unlock/passcode related method the
@@ -30,7 +41,8 @@
 // discover+launch attempt and logs the return codes.
 //
 // Options (all are just files in the same folder, content ignored):
-//   include-ambiguous  also match 192.168.1.x / 192.168.0.x subnets
+//   strict-subnet      do NOT match 192.168.1.x (default in v2.0.7 is ON)
+//   include-ambiguous  also match 192.168.0.x (1.x is already default)
 //   disable            stop doing anything (still logs one line per load)
 //   no-unlock          never auto-unlock a locked screen before launching
 
@@ -60,6 +72,7 @@ static NSString *const kDir     = @"/var/mobile/Documents/NinebotAutoCast";
 static NSString *const kLogPath = @"/var/mobile/Documents/NinebotAutoCast/tweak.log";
 static NSString *const kTrigger = @"/var/mobile/Documents/NinebotAutoCast/trigger";
 static NSString *const kAmbig   = @"/var/mobile/Documents/NinebotAutoCast/include-ambiguous";
+static NSString *const kStrict  = @"/var/mobile/Documents/NinebotAutoCast/strict-subnet";
 static NSString *const kDisable = @"/var/mobile/Documents/NinebotAutoCast/disable";
 static NSString *const kSsid    = @"/var/mobile/Documents/NinebotAutoCast/ssid";
 static NSString *const kNoUnlock = @"/var/mobile/Documents/NinebotAutoCast/no-unlock";
@@ -117,7 +130,8 @@ static NSString *gCachedBundleID = nil;
 static CFAbsoluteTime gNextRetryStamp = 0;
 static CFAbsoluteTime gLastEn0Report = 0;
 static CFAbsoluteTime gLastHeartbeat = 0;
-static BOOL gIncludeAmbiguous = NO;
+static BOOL gIncludeAmbiguous = NO;   // 192.168.0.x extra subnet (opt-in file)
+static BOOL gStrictSubnet = NO;       // kills the default 192.168.1.x match
 static BOOL gDisabled = NO;
 static BOOL gNoAutoUnlock = NO;
 static int gTickCount = 0;
@@ -169,11 +183,15 @@ static id lsWorkspace(void) {
     static BOOL tried = NO;
     if (tried) return ws;
     tried = YES;
-    if (!dlopen(LS_PATH, RTLD_LAZY)) {
-        aclog(@"dlopen LaunchServices failed: %s", dlerror());
-        return nil;
-    }
+    // iOS 16: the old LaunchServices.framework path is gone (dyld cache) -
+    // the class is already loaded inside SpringBoard, so look it up first
+    // and only poke at dylibs if that somehow fails.
     Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    if (!cls) {
+        dlopen(LS_PATH, RTLD_LAZY);
+        dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        cls = NSClassFromString(@"LSApplicationWorkspace");
+    }
     if (!cls) {
         aclog(@"LSApplicationWorkspace class not found");
         return nil;
@@ -284,6 +302,55 @@ static NSArray<NSString *> *methodsContaining(id obj, NSString *needle) {
     return out;
 }
 
+// Call every unlock-shaped selector the manager ACTUALLY responds to
+// (version-proof: iOS 16 renamed half the iOS 13 API surface). Restricted to
+// safe prefixes and <=1 extra argument; each call is followed by a lock-state
+// re-check so we stop at the first one that works.
+static BOOL dynamicUnlockSweep(id mgr) {
+    NSArray<NSString *> *prefixes = @[
+        @"attemptUnlock", @"_attemptUnlock", @"_unlock", @"unlock",
+        @"_transitionToUnlocked", @"_revealBacklightDrawer",
+    ];
+    NSMutableArray<NSString *> *tried = [NSMutableArray array];
+    Class c = object_getClass(mgr);
+    while (c && c != [NSObject class]) {
+        unsigned n = 0;
+        Method *ms = class_copyMethodList(c, &n);
+        for (unsigned i = 0; i < n; i++) {
+            SEL s = method_getName(ms[i]);
+            NSString *sn = NSStringFromSelector(s);
+            BOOL wanted = NO;
+            for (NSString *p in prefixes) {
+                if ([sn hasPrefix:p]) { wanted = YES; break; }
+            }
+            if (!wanted) continue;
+            unsigned argc = method_getNumberOfArguments(ms[i]); // self + _cmd + args
+            if (argc > 3) continue;
+            if ([tried containsObject:sn]) continue;
+            [tried addObject:sn];
+            @try {
+                if (argc == 2) {
+                    ((void (*)(id, SEL))objc_msgSend)(mgr, s);
+                } else {
+                    ((void (*)(id, SEL, id))objc_msgSend)(mgr, s, @"NinebotAutoCast");
+                }
+                aclog(@"unlock-sweep: called %@#%@ (%u args)", NSStringFromClass(c), sn, argc);
+            } @catch (NSException *e) {
+                aclog(@"unlock-sweep: %@ threw %@", sn, e.name);
+            }
+            usleep(500000);
+            if (!screenIsLocked()) {
+                aclog(@"unlock-sweep: %@ UNLOCKED the device", sn);
+                return YES;
+            }
+        }
+        free(ms);
+        c = class_getSuperclass(c);
+    }
+    aclog(@"unlock-sweep: %lu candidates tried, device still locked", (unsigned long)tried.count);
+    return NO;
+}
+
 static BOOL tryAutoUnlock(void) {
     Class cls = NSClassFromString(@"SBLockScreenManager");
     if (!cls) {
@@ -361,7 +428,8 @@ static BOOL tryAutoUnlock(void) {
         // completion is async - give it a beat, checked by caller too
         usleep(700000);
     }
-    return !screenIsLocked();
+    if (!screenIsLocked()) return YES;
+    return dynamicUnlockSweep(mgr);
 }
 
 // ---------------------------------------------------------------- launching --
@@ -473,7 +541,7 @@ static NSString *dashboardWiFiKey(void) {
         BOOL match = NO;
         if (strncmp(ip, "192.168.49.", 11) == 0) match = YES;
         else if (strncmp(ip, "192.168.169.", 12) == 0) match = YES;
-        else if (gIncludeAmbiguous && strncmp(ip, "192.168.1.", 10) == 0) match = YES;
+        else if (!gStrictSubnet && strncmp(ip, "192.168.1.", 10) == 0) match = YES;
         else if (gIncludeAmbiguous && strncmp(ip, "192.168.0.", 10) == 0) match = YES;
         if (match) { result = [NSString stringWithUTF8String:ip]; break; }
     }
@@ -529,6 +597,7 @@ static void doTick(void) {
             return;
         }
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
+        gStrictSubnet = [[NSFileManager defaultManager] fileExistsAtPath:kStrict];
         gNoAutoUnlock = [[NSFileManager defaultManager] fileExistsAtPath:kNoUnlock];
 
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -615,7 +684,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.0.6 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.0.7 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
