@@ -1,4 +1,10 @@
-// Ninebot AutoCast Tweak v2.1.0
+// Ninebot AutoCast Tweak v2.2.0
+// v2.2.0: DIAGNOSTIC build. Field fact: the old working setup streamed to the dash
+// with phone LOCKED and phone UI never shown - so background streaming is
+// the real target. New probes: (1) proc-probe = is the app process alive
+// after a behind-the-lock launch attempt (running/suspended), or refused;
+// (2) bg-modes = target app UIBackgroundModes manifest (can iOS wake it at
+// all without UI). Unlock logic unchanged from v2.1.0 crash-proof rules.
 // v2.1.0: run-209 field log ended MID-SWEEP at "invoked attemptUnlockWithPasscode:"
 // - that call (nil passcode) killed SpringBoard, which is why nothing launched
 // at all afterwards. Hard bans: any selector containing "passcode" (case
@@ -51,6 +57,7 @@
 #import <pthread.h>
 #import <dispatch/dispatch.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
+#import <libproc.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
@@ -603,6 +610,78 @@ static int launchViaLSWorkspace(NSString *bundleID) {
     return open1(ws, sel_registerName("openApplicationWithBundleID:"), bundleID) ? 1 : 0;
 }
 
+// ------------------------------------------------------- v2.2.0 diagnostics --
+// Field history proves the app CAN stream to the dash with the phone locked
+// and its UI never shown - i.e. the old working setup streamed from the
+// background. These probes answer the two questions that decide the fix:
+//   Q1 after a launch attempt behind the lock screen, is the app PROCESS alive
+//      (running/suspended in background) or did iOS refuse to spawn it at all?
+//   Q2 does the app declare background modes (bluetooth-central etc.) that
+//      would let iOS wake it without any UI at all?
+
+static void probeTargetProcess(NSString *bid) {
+    int n = proc_listallpids(NULL, 0);
+    if (n <= 0) { aclog(@"proc-probe: listallpids rc=%d", n); return; }
+    pid_t *pids = calloc((size_t)n, sizeof(pid_t));
+    if (!pids) return;
+    n = proc_listallpids(pids, n * (int)sizeof(pid_t));
+    char path[4096];
+    BOOL found = NO;
+    for (int i = 0; i < n; i++) {
+        if (pids[i] <= 0) continue;
+        if (proc_pidpath(pids[i], path, sizeof(path)) <= 0) continue;
+        if (!strstr(path, "DockableProcess") && strstr(path, [bid UTF8String])) {
+            struct proc_bsdshortinfo bs;
+            int st = -1;
+            if (proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &bs, sizeof(bs)) == sizeof(bs))
+                st = (int)bs.pbi_status; // 1=SSLEEP 2=SRUN 3=SIDL(suspended) 4=SZOMB
+            aclog(@"proc-probe: FOUND pid=%d status=%d path=%s", pids[i], st, path);
+            found = YES;
+        }
+    }
+    free(pids);
+    if (!found) aclog(@"proc-probe: target app process NOT running (iOS refused the launch behind lock)");
+}
+
+static void logTargetBackgroundModes(NSString *bid) {
+    static BOOL logged = NO;
+    if (logged) return;
+    logged = YES;
+    @try {
+        id ws = lsWorkspace();
+        if (!ws) return;
+        SEL s = sel_registerName("installedApplications");
+        if (![ws respondsToSelector:s]) {
+            s = sel_registerName("allApplications");
+            if (![ws respondsToSelector:s]) return;
+        }
+        id (*listApps)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        NSArray *apps = listApps(ws, s);
+        id (*getBid)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        id (*getPath)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        for (id app in apps) {
+            NSString *abid = nil;
+            @try { abid = getBid(app, sel_registerName("bundleIdentifier")); } @catch (NSException *e) {}
+            if (![abid isEqualToString:bid]) continue;
+            NSString *apath = nil;
+            @try { apath = getPath(app, sel_registerName("path")); } @catch (NSException *e) {}
+            if (!apath.length) apath = @"/Applications";
+            NSString *plistPath = [apath stringByAppendingPathComponent:@"Info.plist"];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+            if (!info) { aclog(@"bg-modes: no Info.plist at %@", plistPath); return; }
+            id modes = info[@"UIBackgroundModes"];
+            aclog(@"bg-modes: %@ -> %@", bid, modes ?: @"NONE (app cannot be woken/kept alive in background by iOS)");
+            if (info[@"NSBluetoothAlwaysUsageDescription"]) aclog(@"bg-modes: declares bluetooth usage string");
+            id vs = info[@"CFBundleShortVersionString"];
+            if (vs) aclog(@"bg-modes: app version %@", vs);
+            return;
+        }
+        aclog(@"bg-modes: app not found in installedApplications list");
+    } @catch (NSException *e) {
+        aclog(@"bg-modes probe threw %@", e.name);
+    }
+}
+
 // Returns YES only when the launch may be considered DONE (latched).
 // While locked and unlock failed, a nominal "ok" is NOT enough: iOS will not
 // foreground anything behind the lock screen, so we keep retrying instead.
@@ -650,7 +729,13 @@ static BOOL tryLaunch(NSString *bid, NSString *reason) {
 
     if (ok && wasLocked && !unlockedOk) {
         aclog(@"locked: launch reported ok but UI cannot foreground behind lock - will retry");
+        usleep(3000000); // 3s: give the process time to spawn in background
+        probeTargetProcess(bid);
+        logTargetBackgroundModes(bid);
         return NO;
+    }
+    if (!ok && wasLocked) {
+        logTargetBackgroundModes(bid);
     }
     return ok;
 }
@@ -848,7 +933,7 @@ static void *acWorker(void *arg) {
                                                         error:&err];
         gIncludeAmbiguous = [[NSFileManager defaultManager] fileExistsAtPath:kAmbig];
         gDisabled = [[NSFileManager defaultManager] fileExistsAtPath:kDisable];
-        aclog(@"Tweak v2.1.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
+        aclog(@"Tweak v2.2.0 loaded into pid=%d uid=%d (ambiguous=%d disabled=%d) dir=%@",
               getpid(), getuid(), gIncludeAmbiguous, gDisabled, kDir);
 
         pthread_t th;
