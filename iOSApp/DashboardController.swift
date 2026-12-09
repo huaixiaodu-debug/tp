@@ -2001,6 +2001,22 @@ final class DashboardController: ObservableObject {
         }
     }
 
+    /// 哈啰换电云端电量（锁屏同步）：云端读数包装成 XiaohaBatteryReading 注入电量链
+    @Published var hellobikeCloudEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeCloudEnabled, forKey: "nd_hellobike_cloud")
+            applyHellobikeCloudState()
+        }
+    }
+    /// 云端电量锁屏保活（静音音频，独立于投屏）
+    @Published var hellobikeKeepAliveEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(hellobikeKeepAliveEnabled, forKey: "nd_hellobike_keepalive")
+            applyHellobikeCloudState()
+        }
+    }
+    var hellobikeCloudClient: HellobikeCloudClient { hellobikeCloud }
+
     @Published var antiPreemptKeepalive: Bool = false {
         didSet {
             UserDefaults.standard.set(antiPreemptKeepalive, forKey: "nd_anti_preempt")
@@ -2275,6 +2291,9 @@ final class DashboardController: ObservableObject {
     /// session hand-off. Default off so navigation never interrupts the rider's music/calls
     /// until they explicitly enable it.
     private let voiceNav = VoiceNavigationManager()
+    /// 云端电量轮询用的独立保活（与投屏保活分开，锁屏也能常驻）
+    private let cloudKeepAlive = BackgroundKeepAlive()
+    private let hellobikeCloud = HellobikeCloudClient()
     private let logStore = DiagnosticLogStore(maxEntries: 1500)
     private let credentialStore = KeychainCredentialStore()
     private let bleTransport = CoreBluetoothTransport()
@@ -2421,6 +2440,12 @@ final class DashboardController: ObservableObject {
             httpPreviewEnabled = d.bool(forKey: "nd_http_preview_enabled")
         }
         streamer.setPowerSavingEnabled(powerSavingEnabled)
+        if d.object(forKey: "nd_hellobike_cloud") != nil {
+            hellobikeCloudEnabled = d.bool(forKey: "nd_hellobike_cloud")
+        }
+        if d.object(forKey: "nd_hellobike_keepalive") != nil {
+            hellobikeKeepAliveEnabled = d.bool(forKey: "nd_hellobike_keepalive")
+        }
         if d.object(forKey: "nd_anti_preempt") != nil {
             antiPreemptKeepalive = d.bool(forKey: "nd_anti_preempt")
         }
@@ -2539,6 +2564,7 @@ final class DashboardController: ObservableObject {
         syncGearPollingModeToBLEClient()
         syncActiveThemeWallpaperToPipeline()
         applyXiaohaScannerConfig()
+        applyHellobikeCloudState()
         startDashboardWiFiMonitor()
         logEnvironmentSnapshot(reason: "应用启动")
         sensorProvider.start()
@@ -3477,6 +3503,32 @@ final class DashboardController: ObservableObject {
         )
     }
 
+    /// 哈啰云电量的轮询 + 独立保活启停（与投屏保活解耦，锁屏也能持续同步）
+    private func applyHellobikeCloudState() {
+        if hellobikeCloudEnabled {
+            // resolver 只在 xiaohaEnabled 时消费 xiaohaReading —— 云端读数走同一通道，需同步开启
+            if !batterySettings.xiaohaEnabled {
+                var next = batterySettings
+                next.xiaohaEnabled = true
+                updateBatterySettings(next)
+            }
+            hellobikeCloud.startPolling()
+            if hellobikeKeepAliveEnabled {
+                cloudKeepAlive.start()
+                appendLog("哈啰云锁屏保活：\(cloudKeepAlive.isRunning ? "已开启" : "开启失败")", category: "BAT")
+            } else {
+                cloudKeepAlive.stop()
+            }
+        } else {
+            hellobikeCloud.stopPolling()
+            cloudKeepAlive.stop()
+            // 清掉残留的云端读数，避免关闭后仍显示云端电量
+            if hellobikeCloud.cloudReading != nil {
+                pipeline.update(clearXiaohaReading: true)
+            }
+        }
+    }
+
     private func loadStoredBLEConfig() {
         do {
             var loadedManual = try credentialStore.loadCredentials()
@@ -3929,6 +3981,22 @@ final class DashboardController: ObservableObject {
                 self?.appendLog(msg, category: "SYS")
             }
         }
+        cloudKeepAlive.onLog = { [weak self] msg in
+            Task { @MainActor in
+                self?.appendLog("云保活：" + msg, category: "BAT")
+            }
+        }
+        hellobikeCloud.onLog = { [weak self] msg in
+            Task { @MainActor in
+                self?.appendLog(msg, category: "BAT")
+            }
+        }
+        hellobikeCloud.onReading = { [weak self] reading in
+            Task { @MainActor in
+                guard let self, self.hellobikeCloudEnabled else { return }
+                self.pipeline.update(xiaohaReading: reading)
+            }
+        }
         sensorProvider.onLog = { [weak self] msg in
             Task { @MainActor in
                 self?.appendLog(msg, category: "GPS")
@@ -4293,7 +4361,10 @@ final class DashboardController: ObservableObject {
                 let prevPct = self.latestXiaohaReading?.percent
                 let prevPrefix = self.latestXiaohaReading?.devicePrefix
                 self.latestXiaohaReading = reading
-                self.pipeline.update(xiaohaReading: reading)
+                // 云端启用时不让 BLE 广播覆盖电量链（云端读数由 hellobikeCloud.onReading 注入）
+                if !self.hellobikeCloudEnabled {
+                    self.pipeline.update(xiaohaReading: reading)
+                }
                 if prevPct != reading.percent || prevPrefix != reading.devicePrefix {
                     self.appendLog("小哈锂电广播更新：\(reading.rawName) -> \(reading.percent)% (RSSI=\(reading.rssi) dBm)", category: "BAT")
                 }

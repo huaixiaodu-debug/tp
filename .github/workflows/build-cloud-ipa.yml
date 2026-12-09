@@ -1,0 +1,75 @@
+name: Build NinebotDash Cloud IPA
+
+on:
+  push:
+    branches: ["ninedash-cloud"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Build unsigned app (Release arm64)
+        run: |
+          set -o pipefail
+          if ! xcodebuild \
+            -project NinebotDash.xcodeproj \
+            -scheme NinebotDash \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log; then
+            grep -E "error:|BUILD FAILED" xcodebuild.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
+
+      - name: Package IPA & SHA-256
+        id: package
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" iOSApp/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" iOSApp/Info.plist)
+          IPA_NAME="NinebotDash-${VERSION}-build${BUILD}-cloud-unsigned.ipa"
+          mkdir -p Payload dist
+          cp -R build/Build/Products/Release-iphoneos/NinebotDash.app Payload/
+          for legal in LICENSE NOTICE; do
+            if [[ ! -s "Payload/NinebotDash.app/${legal}" ]]; then
+              echo "::error::Missing bundled ${legal} inside NinebotDash.app"
+              exit 1
+            fi
+          done
+          zip -qry "dist/${IPA_NAME}" Payload
+          cp "dist/${IPA_NAME}" dist/NinebotDash-cloud-unsigned.ipa
+          shasum -a 256 "dist/${IPA_NAME}" | tee "dist/${IPA_NAME}.sha256"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NinebotDash-cloud-ipa
+          path: dist/*
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IPA_NAME: ${{ steps.package.outputs.ipa_name }}
+        run: |
+          gh release delete ninedash-cloud-ipa --yes --cleanup-tag 2>/dev/null || true
+          git push origin :refs/tags/ninedash-cloud-ipa 2>/dev/null || true
+          gh release create ninedash-cloud-ipa "dist/${IPA_NAME}" "dist/${IPA_NAME}.sha256" \
+            --title "NinebotDash 1.6.3 build26 + 哈啰云电量" \
+            --notes "上游 1.6.3 build26 源码 + 哈啰换电云端电量（锁屏 20s 轮询 + 静音保活）。未签名 IPA，自签安装。"
