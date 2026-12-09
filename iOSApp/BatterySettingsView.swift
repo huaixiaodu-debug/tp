@@ -25,6 +25,9 @@ struct BatterySettingsView: View {
     @State private var lanbaoMatchCodeDraft: String = ""
     @State private var showBMSScanner = false
     @State private var showXiaohaScanner = false
+    @State private var hbTokenDraft: String = UserDefaults.standard.string(forKey: "hb.token") ?? ""
+    @State private var hbTicketDraft: String = UserDefaults.standard.string(forKey: "hb.ticket") ?? ""
+    @State private var hbBatteryNoDraft: String = UserDefaults.standard.string(forKey: "hb.batteryNo") ?? ""
 
     private let capacityPresets: [Double] = [20, 24, 32, 45, 50, 60, 100]
 
@@ -53,6 +56,7 @@ struct BatterySettingsView: View {
             liveStatusSection
             smartBMSSection
             xiaohaSection
+            hellobikeCloudSection
             voltageSimulationSection
         }
         .navigationTitle("电量源与 BMS / 计量模块")
@@ -536,6 +540,96 @@ struct BatterySettingsView: View {
         } footer: {
             Text("自动识别附近小哈锂电的实时电量信号，无论是否连接九号车机蓝牙均可读取；若同时连接车机蓝牙，将同时展示小哈真实电量与车机实时电压。建议绑定自己的电池以防等红灯时受邻车干扰。")
         }
+    }
+
+    private var hellobikeCloudSection: some View {
+        Section {
+            Toggle("启用哈啰云电量（锁屏同步）", isOn: $controller.hellobikeCloudEnabled)
+
+            if controller.hellobikeCloudEnabled {
+                Toggle("锁屏保活（静音音频，耗电略增）", isOn: $controller.hellobikeKeepAliveEnabled)
+
+                TextField("token（哈啰 App 抓包）", text: $hbTokenDraft)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("ticket（哈啰 App 抓包）", text: $hbTicketDraft)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("电池号 batteryNo", text: $hbBatteryNoDraft)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.numberPad)
+
+                HStack(spacing: 10) {
+                    Button("保存凭据") {
+                        let c = controller.hellobikeCloudClient
+                        c.saveCredentials(token: hbTokenDraft, ticket: hbTicketDraft,
+                                          batteryNo: hbBatteryNoDraft,
+                                          cityCode: UserDefaults.standard.string(forKey: "hb.cityCode") ?? "010",
+                                          adCode: UserDefaults.standard.string(forKey: "hb.adCode") ?? "110113")
+                        c.pollNow()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DS.accent)
+                    .foregroundStyle(DS.onAccent)
+
+                    Button("立即刷新") {
+                        controller.hellobikeCloudClient.pollNow()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                hellobikeCloudStatus
+            }
+        } header: {
+            Text("哈啰换电云端电量（小哈锂电 · 锁屏持续同步）")
+        } footer: {
+            Text("云端拉取不走蓝牙：锁屏后每 20 秒轮询一次（需开锁屏保活），不受 iOS 暂停广播扫描影响。优先级高于蓝牙广播。凭据来自哈啰 App 抓包，失效(code 103)后重新抓包更新 token/ticket。")
+                .font(.caption2)
+        }
+    }
+
+    @ViewBuilder
+    private var hellobikeCloudStatus: some View {
+        let c = controller.hellobikeCloudClient
+        if let err = c.lastError {
+            Text("错误：\(err)")
+                .font(.caption2)
+                .foregroundStyle(DS.red)
+        } else if let reading = c.cloudReading {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("当前 \(reading.percent)% · 电池号 \(reading.deviceID)")
+                    .font(.caption.weight(.semibold))
+                if let fetch = c.lastFetchAt {
+                    Text("拉取：\(Self.timeText(fetch))" + (c.batteryReportTime.map { " · 电池上报：\(Self.timeText($0))" } ?? ""))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let exp = c.ticketExpiry {
+                    let days = Calendar.current.dateComponents([.day], from: Date(), to: exp).day ?? 0
+                    Text(days > 0 ? "ticket \(days) 天后过期" : "ticket 已过期，请重新抓包")
+                        .font(.caption2)
+                        .foregroundStyle(days > 3 ? Color.secondary : DS.red)
+                }
+            }
+        } else if c.polling {
+            Text("轮询中，等待首次数据…")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        } else {
+            Text("未启用")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func timeText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f.string(from: d)
     }
 
     private var voltageSimulationSection: some View {
